@@ -72,43 +72,4 @@ return [
         'timeout'  => env('IP_LOCATION_TIMEOUT', 5),
     ],
 
-    /*
-     * Worldline ePayments India (Paynimo / TPSL) payment gateway, "Single URL"
-     * integration. Used by the admin console's Payment Gateway page.
-     *
-     * The encryption key and IV encrypt every request and decrypt every
-     * response; they must only ever live here on the server. Never send them
-     * to a frontend or bake them into the APK.
-     *
-     * merchant_code / scheme_code: issued by Worldline per environment.
-     * enc_key / enc_iv: exactly 16 characters each (AES-128-CBC).
-     * mode: TEST while on the test merchant code, LIVE once approved. In TEST
-     *   the gateway only accepts amounts between ₹1 and ₹10, and the test bank
-     *   login is test / test.
-     * callback_base_url: public origin of THIS API that the gateway posts the
-     *   result back to (e.g. https://api.starupworld.com). Left empty, it falls
-     *   back to the host the payment was started from — APP_URL on this
-     *   deployment is not reliable, so it is deliberately not used.
-     * itc: optional extra client meta sent as {itc:...}; leave unset normally.
-     */
-    'worldline' => [
-        'service_url'       => env('WORLDLINE_SERVICE_URL', 'https://www.tpsl-india.in/PaymentGateway/services/TransactionDetailsNew'),
-        'merchant_code'     => env('WORLDLINE_MERCHANT_CODE'),
-        'scheme_code'       => env('WORLDLINE_SCHEME_CODE'),
-        'enc_key'           => env('WORLDLINE_ENC_KEY'),
-        'enc_iv'            => env('WORLDLINE_ENC_IV'),
-        'mode'              => env('WORLDLINE_MODE', 'TEST'),
-        'itc'               => env('WORLDLINE_ITC'),
-        // Bank / payment-option code (tpsl_bank_cd). Required by merchant
-        // setups that do not show Worldline's own payment-options page — a
-        // payment without it fails with TPPGE006 "Bank ID is mandatory".
-        // Worldline supplies the code list for the merchant.
-        'bank_code'         => env('WORLDLINE_BANK_CODE'),
-        'callback_base_url' => env('WORLDLINE_CALLBACK_BASE_URL'),
-        // Hosts the admin test-payment page may be served from; the gateway
-        // return sends the browser back there. Comma-separated host suffixes.
-        'admin_hosts'       => env('WORLDLINE_ADMIN_HOSTS', 'starupworld.com,starup.in,startup.co.in,localhost,127.0.0.1'),
-        'timeout'           => (int) env('WORLDLINE_TIMEOUT', 30),
-    ],
-
 ];

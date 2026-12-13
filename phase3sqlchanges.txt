@@ -2567,3 +2567,15 @@ VALUES ('contact-us', 'Contact Us', '<p>We are happy to help with anything to do
 
 -- ----- Rollback -----
 -- DROP TABLE `policy_pages`;
+
+-- ============================================================
+-- 2026-12-13: payment gateway removed from the code (Worldline
+-- integration deleted; payments will be reworked from scratch).
+-- Migration 2026_09_21_000001_create_promoter_payments_table was
+-- deleted with it, and no code reads or writes `promoter_payments`
+-- any more. The table is LEFT IN PLACE so no data is lost.
+-- Drop it only once you are sure none of its rows are needed:
+-- DROP TABLE IF EXISTS `promoter_payments`;
+-- DELETE FROM `migrations` WHERE `migration` = '2026_09_21_000001_create_promoter_payments_table';
+-- (tax_payments is a separate feature and is NOT affected.)
+-- ============================================================
