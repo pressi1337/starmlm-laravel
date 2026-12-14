@@ -2,6 +2,7 @@
 
 use Illuminate\Support\Facades\Route;
 use App\Http\Controllers\Auth\JwtAuthController;
+use App\Http\Controllers\V1\Api\PaymentTestController;
 use App\Http\Controllers\V1\Api\DailyVideoController;
 use App\Http\Controllers\V1\Api\YoutubeController;
 use App\Http\Controllers\V1\Api\ScratchSetupController;
@@ -199,6 +200,11 @@ Route::middleware('jwt')->prefix('v1')->group(function () {
 
 // Super-Admin only. Sub-Admin (role=1) gets a 403 from RoleMiddleware here.
 Route::middleware(['jwt', 'role:0'])->prefix('v1')->group(function () {
+    // Payment gateway test page (Omniware) — stateless, nothing stored.
+    Route::get('payment-test/config', [PaymentTestController::class, 'config']);
+    Route::post('payment-test/initiate', [PaymentTestController::class, 'initiate'])->middleware('throttle:20,1');
+    Route::get('payment-test/status/{orderId}', [PaymentTestController::class, 'status'])->where('orderId', '[A-Za-z0-9]+');
+
     // Training Videos and their quizzes
     Route::patch('training-videos/status-update', [TrainingVideoController::class, 'StatusUpdate']);
     Route::patch('training-video-quizzes/status-update', [TrainingQuizController::class, 'StatusUpdate']);
@@ -416,4 +422,10 @@ Route::prefix('v1')->middleware('auth:jwt,userjwt')->group(function () {
     Route::resource('withdraws', WithdrawController::class);
     Route::resource('youtube-channels', YoutubeController::class);
     Route::get('admin-bank-details', [AdminBankDetailController::class, 'getActive']);
+});
+
+// Omniware posts the payment result here through the payer's browser. No JWT:
+// the response hash, signed with our SALT, is what PaymentTestController checks.
+Route::prefix('v1')->middleware('throttle:60,1')->group(function () {
+    Route::post('payments/omniware/test-return', [PaymentTestController::class, 'testReturn']);
 });

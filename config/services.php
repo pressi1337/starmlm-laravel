@@ -72,4 +72,28 @@ return [
         'timeout'  => env('IP_LOCATION_TIMEOUT', 5),
     ],
 
+    /*
+     * Omniware (Federal Bank) payment gateway — two-step hosted checkout.
+     * The API key and SALT sign every request and verify every response;
+     * they live only in .env on the server. Never send them to a frontend.
+     *
+     * mode: TEST runs the gateway's test flow with the real merchant keys
+     *   (no money moves); LIVE takes real payments.
+     * callback_base_url: public origin of THIS API that the gateway posts the
+     *   result to (e.g. https://api.starupworld.com).
+     * admin_hosts: hosts the browser may be sent back to after paying.
+     *   Comma-separated host suffixes ("starupworld.com" covers subdomains).
+     */
+    'omniware' => [
+        'api_url'           => env('OMNIWARE_API_URL', 'https://pgbiz.omniware.in'),
+        'api_key'           => env('OMNIWARE_API_KEY'),
+        'salt'              => env('OMNIWARE_SALT'),
+        'mode'              => env('OMNIWARE_MODE', 'TEST'),
+        'callback_base_url' => env('OMNIWARE_CALLBACK_BASE_URL'),
+        'admin_hosts'       => env('OMNIWARE_ADMIN_HOSTS', 'starupworld.com,starup.in,startup.co.in,localhost,127.0.0.1'),
+        // Where to send the browser if a return cannot be verified.
+        'test_return_fallback' => env('OMNIWARE_TEST_RETURN_FALLBACK', 'https://dev.starupworld.com'),
+        'timeout'           => (int) env('OMNIWARE_TIMEOUT', 20),
+    ],
+
 ];
