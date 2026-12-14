@@ -2422,7 +2422,7 @@ CREATE TABLE `policy_pages` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 INSERT INTO `policy_pages` (`slug`, `title`, `content`, `is_active`, `is_deleted`, `created_at`, `updated_at`)
-VALUES ('privacy-policy', 'Privacy Policy', '<p>Star Up World Marketing Private Limited (\"we\", \"us\", \"the Company\") operates the Starup platform — the Starup website and the Starup mobile application. This policy explains what personal information we collect, why we collect it, and the choices you have. This policy was last updated on 26 October 2026.</p>
+VALUES ('privacy-policy', 'Privacy Policy', '<p>Star Up World Marketing Private Limited (\"we\", \"us\", \"the Company\") operates the Starup platform — the Starup website and the Starup mobile application. This policy explains what personal information we collect, why we collect it, and the choices you have.</p>
 
 <h3>Information we collect</h3>
 <ul>
@@ -2473,7 +2473,7 @@ VALUES ('privacy-policy', 'Privacy Policy', '<p>Star Up World Marketing Private 
 <p>Grievance Officer: Dinesh Babu, starupworldmarketing@gmail.com. We acknowledge every grievance and aim to resolve it within 30 days.</p>', 1, 0, NOW(), NOW());
 
 INSERT INTO `policy_pages` (`slug`, `title`, `content`, `is_active`, `is_deleted`, `created_at`, `updated_at`)
-VALUES ('refund-policy', 'Refund & Cancellation Policy', '<p>This policy explains when a payment made to Star Up World Marketing Private Limited can be cancelled or refunded. This policy was last updated on 26 October 2026.</p>
+VALUES ('refund-policy', 'Refund & Cancellation Policy', '<p>This policy explains when a payment made to Star Up World Marketing Private Limited can be cancelled or refunded.</p>
 
 <h3>What you pay for</h3>
 <p>Every payment made on the Starup platform is the <strong>purchase price of a product pack</strong>. You are buying goods, which are then dispatched to you or kept ready for pickup. The price of each pack, and what it contains, is shown in the app before you pay, and a tax invoice is issued once the products are dispatched.</p>
@@ -2504,7 +2504,7 @@ VALUES ('refund-policy', 'Refund & Cancellation Policy', '<p>This policy explain
 <p>Star Up World Marketing Private Limited<br>SF No 140/2A2, Maniyarakuppam X Road, Ambur, Vaniyambadi, Vellore – 635802, Tamil Nadu, India<br>Phone: +91 8903153777<br>Email: starupworldmarketing@gmail.com</p>', 1, 0, NOW(), NOW());
 
 INSERT INTO `policy_pages` (`slug`, `title`, `content`, `is_active`, `is_deleted`, `created_at`, `updated_at`)
-VALUES ('shipping-policy', 'Shipping & Delivery Policy', '<p>This policy explains how Star Up World Marketing Private Limited delivers the product packs bought on the Starup platform. This policy was last updated on 1 November 2026.</p>
+VALUES ('shipping-policy', 'Shipping & Delivery Policy', '<p>This policy explains how Star Up World Marketing Private Limited delivers the product packs bought on the Starup platform.</p>
 
 <h3>What is delivered</h3>
 <p>Each order is for a product pack. What the pack contains, and its price, are shown in the app before you pay.</p>
