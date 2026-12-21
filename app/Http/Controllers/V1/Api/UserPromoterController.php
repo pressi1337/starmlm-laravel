@@ -280,9 +280,17 @@ class UserPromoterController extends Controller
 
                 $price = ProductPrice::forLevel($user_promoter->level);
                 $paid = $payments[$user_promoter->id] ?? null;
+                $refunded = $paid && (int) $paid->status === PromoterPayment::STATUS_REFUNDED;
                 $user_promoter->plan_amount = $price ? (float) $price->price : null;
                 $user_promoter->plan_product = $price ? $price->product_name : null;
-                $user_promoter->is_paid = (bool) $paid;
+                $user_promoter->is_paid = $paid && !$refunded;
+                $user_promoter->is_refunded = $refunded;
+                // Refund is possible from payment until the pin is activated.
+                $user_promoter->can_refund = $paid && !$refunded && in_array(
+                    (int) $user_promoter->status,
+                    [UserPromoter::PIN_STATUS_PENDING, UserPromoter::PIN_STATUS_APPROVED],
+                    true
+                );
                 $user_promoter->payment = $paid ? [
                     'order_id'     => $paid->order_id,
                     'amount'       => (float) $paid->amount,
@@ -292,6 +300,10 @@ class UserPromoterController extends Controller
                     'reference'    => $paid->transaction_id,
                     'offline_note' => $paid->offline_note,
                     'paid_at'      => $paid->paid_at,
+                    'refunded_at'      => $paid->refunded_at,
+                    'refund_mode'      => $paid->refund_mode,
+                    'refund_reference' => $paid->refund_reference,
+                    'refund_note'      => $paid->refund_note,
                 ] : null;
 
                 return $user_promoter;
@@ -313,8 +325,8 @@ class UserPromoterController extends Controller
     }
 
     /**
-     * The successful plan payment for each of $promoterIds, keyed by request
-     * id. If a request somehow has two (a duplicate charge), the newest wins.
+     * The paid (or refunded) plan payment for each of $promoterIds, keyed by
+     * request id. If a request somehow has two, the newest wins.
      */
     private function planPaymentsFor(array $promoterIds)
     {
@@ -323,7 +335,7 @@ class UserPromoterController extends Controller
         }
 
         return PromoterPayment::whereIn('user_promoter_id', $promoterIds)
-            ->where('status', PromoterPayment::STATUS_SUCCESS)
+            ->whereIn('status', [PromoterPayment::STATUS_SUCCESS, PromoterPayment::STATUS_REFUNDED])
             ->where('is_deleted', 0)
             ->orderBy('id')
             ->get()
@@ -682,6 +694,16 @@ class UserPromoterController extends Controller
             // Manual level with no quantity sent: skip box creation here; the
             // user can request boxes later via the dedicated action. Keeps
             // activation working even if a client hasn't shipped the picker yet.
+        }
+
+        // Claim the pin atomically. A refund locks this row and voids the pin,
+        // so a refund and an activation racing each other can't both win.
+        $claimed = UserPromoter::whereKey($promoter->id)
+            ->where('status', UserPromoter::PIN_STATUS_APPROVED)
+            ->where('pin', $request->pin)
+            ->update(['status' => UserPromoter::PIN_STATUS_ACTIVATED]);
+        if (!$claimed) {
+            return response()->json(['success' => false, 'message' => 'Invalid PIN or not approved'], 400);
         }
 
         $promoter->status = UserPromoter::PIN_STATUS_ACTIVATED;

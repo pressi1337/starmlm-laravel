@@ -34,8 +34,10 @@ class PaymentSettlement
         return DB::transaction(function () use ($payment, $data, $via, $hashVerified) {
             $row = PromoterPayment::whereKey($payment->id)->lockForUpdate()->first();
 
-            if ((int) $row->status === PromoterPayment::STATUS_SUCCESS) {
-                return $row; // never downgrade a settled success
+            if (in_array((int) $row->status, [PromoterPayment::STATUS_SUCCESS, PromoterPayment::STATUS_REFUNDED], true)) {
+                // Never downgrade a settled success, and never let a late or
+                // replayed gateway message un-refund a refunded payment.
+                return $row;
             }
 
             $status = PromoterPayment::statusFromGatewayCode($data['response_code'] ?? null);
@@ -192,6 +194,10 @@ class PaymentSettlement
             'offline_note'     => $p->offline_note,
             'hash_verified'    => $p->hash_verified === null ? null : (bool) $p->hash_verified,
             'paid_at'          => $p->paid_at,
+            'refunded_at'      => $p->refunded_at,
+            'refund_mode'      => $p->refund_mode,
+            'refund_reference' => $p->refund_reference,
+            'refund_note'      => $p->refund_note,
             'created_at'       => $p->created_at,
         ];
     }

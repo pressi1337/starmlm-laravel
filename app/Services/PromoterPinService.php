@@ -54,6 +54,102 @@ class PromoterPinService
         });
     }
 
+    /**
+     * Refund a paid request — allowed only BEFORE the pin is activated.
+     *
+     * Always the full amount, in the same mode it was paid: an online payment
+     * goes back through the gateway (the admin refunds it in the Omniware
+     * dashboard and enters that refund's reference here); cash goes back as
+     * cash, a bank transfer as a bank transfer.
+     *
+     * The request is closed and its pin voided, and the promoter returns to
+     * the level they held before this upgrade (or none).
+     *
+     * @return PromoterPayment|string The refunded payment, or why it was refused.
+     */
+    public function refund(UserPromoter $promoter, ?string $reference, ?string $note, ?int $actorId): PromoterPayment|string
+    {
+        return DB::transaction(function () use ($promoter, $reference, $note, $actorId) {
+            // Lock the request first: activatePin claims it with a conditional
+            // update, so a refund and an activation can never both succeed.
+            $row = UserPromoter::whereKey($promoter->id)->lockForUpdate()->first();
+            if (!$row || $row->is_deleted) {
+                return 'Pin request not found.';
+            }
+
+            $status = (int) $row->status;
+            if ($status === UserPromoter::PIN_STATUS_ACTIVATED) {
+                return 'The pin is already activated. A refund is only possible before activation.';
+            }
+            if (!in_array($status, [UserPromoter::PIN_STATUS_PENDING, UserPromoter::PIN_STATUS_APPROVED], true)) {
+                return 'This request is closed.';
+            }
+
+            $payment = PromoterPayment::where('user_promoter_id', $row->id)
+                ->where('status', PromoterPayment::STATUS_SUCCESS)
+                ->where('is_deleted', 0)
+                ->orderByDesc('id')
+                ->lockForUpdate()
+                ->first();
+            if (!$payment) {
+                return 'There is no payment on this request to refund.';
+            }
+
+            $online = $payment->settled_via !== 'offline';
+            $mode = $online ? PromoterPayment::REFUND_MODE_GATEWAY : (string) $payment->payment_mode;
+            $reference = trim((string) $reference);
+            if ($reference === '' && $mode !== 'CASH') {
+                return $online
+                    ? 'Enter the refund reference from the Omniware dashboard.'
+                    : 'Enter the refund reference (UTR / transaction / cheque number).';
+            }
+
+            // A request can in principle carry two successes (a double charge);
+            // refunding the request returns every one of them.
+            PromoterPayment::where('user_promoter_id', $row->id)
+                ->where('status', PromoterPayment::STATUS_SUCCESS)
+                ->where('is_deleted', 0)
+                ->get()
+                ->each(function (PromoterPayment $p) use ($reference, $note, $actorId) {
+                    $p->fill([
+                        'status'           => PromoterPayment::STATUS_REFUNDED,
+                        'refunded_at'      => now(),
+                        'refund_mode'      => $p->settled_via !== 'offline'
+                            ? PromoterPayment::REFUND_MODE_GATEWAY
+                            : (string) $p->payment_mode,
+                        'refund_reference' => $reference !== '' ? mb_substr($reference, 0, 64) : null,
+                        'refund_note'      => $note !== null && $note !== '' ? mb_substr($note, 0, 255) : null,
+                        'refunded_by'      => $actorId,
+                        'updated_by'       => $actorId,
+                    ])->save();
+                });
+
+            // Void the request and its pin.
+            $row->status = UserPromoter::PROMOTER_STATUS_CLOSED;
+            $row->pin = null;
+            $row->updated_by = $actorId;
+            $row->save();
+
+            // Back to the level held before this upgrade — the newest
+            // activated cycle — or to no level at all.
+            $user = User::find($row->user_id);
+            if ($user) {
+                $previous = UserPromoter::where('user_id', $user->id)
+                    ->where('id', '!=', $row->id)
+                    ->where('status', UserPromoter::PIN_STATUS_ACTIVATED)
+                    ->where('is_deleted', 0)
+                    ->orderByDesc('activated_at')
+                    ->orderByDesc('id')
+                    ->first();
+                $user->current_promoter_level = $previous ? $previous->level : null;
+                $user->promoter_status = $previous ? User::PROMOTER_STATUS_ACTIVATED : null;
+                $user->save();
+            }
+
+            return $payment->fresh();
+        });
+    }
+
     /** True when a successful payment (online or offline) exists for this request. */
     public function isPaid(int $userPromoterId): bool
     {

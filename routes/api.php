@@ -122,6 +122,9 @@ Route::middleware('jwt')->prefix('v1')->group(function () {
         // Record a plan payment collected outside the gateway (cash/UPI/bank),
         // which unblocks Generate Pin for that request.
         Route::post('promoter-payment/offline', [PromoterPaymentController::class, 'recordOffline']);
+        // Refund a paid request before its pin is activated (full amount,
+        // same mode it was paid); voids the pin.
+        Route::post('promoter-payment/refund', [PromoterPaymentController::class, 'refund']);
     });
 
     // Plan Product (promoter box fulfilment) — its own permission, so product

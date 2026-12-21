@@ -16,12 +16,19 @@ class PromoterPayment extends Model
     const STATUS_SUCCESS = 1;
     const STATUS_FAILED = 2;
     const STATUS_CANCELLED = 3;
+    // Money returned to the promoter (before pin activation); the pin is void.
+    const STATUS_REFUNDED = 4;
+
+    // Refund mode for an online payment: returned through the gateway (done
+    // in the Omniware merchant dashboard), back to the card/UPI/bank it came from.
+    const REFUND_MODE_GATEWAY = 'GATEWAY';
 
     const STATUS_LABELS = [
         self::STATUS_INITIATED => 'pending',
         self::STATUS_SUCCESS   => 'success',
         self::STATUS_FAILED    => 'failed',
         self::STATUS_CANCELLED => 'cancelled',
+        self::STATUS_REFUNDED  => 'refunded',
     ];
 
     // Gateway response codes (Appendix 4 of the Omniware integration guide).
@@ -56,6 +63,11 @@ class PromoterPayment extends Model
         'offline_note',
         'paid_at',
         'gateway_response',
+        'refunded_at',
+        'refund_mode',
+        'refund_reference',
+        'refund_note',
+        'refunded_by',
         'is_active',
         'is_deleted',
         'created_by',
@@ -68,6 +80,7 @@ class PromoterPayment extends Model
         'request_payload'  => 'array',
         'url_expires_at'   => 'datetime',
         'paid_at'          => 'datetime',
+        'refunded_at'      => 'datetime',
     ];
 
     // The raw gateway payload can carry masked card data — keep it off the wire.

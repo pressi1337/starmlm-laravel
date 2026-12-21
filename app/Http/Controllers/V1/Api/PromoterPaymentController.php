@@ -74,6 +74,11 @@ class PromoterPaymentController extends Controller
             ->where('is_deleted', 0)
             ->orderByDesc('id')
             ->first();
+        $refunded = PromoterPayment::where('user_promoter_id', $promoter->id)
+            ->where('status', PromoterPayment::STATUS_REFUNDED)
+            ->where('is_deleted', 0)
+            ->orderByDesc('id')
+            ->first();
 
         return $this->ok([
             'request' => [
@@ -97,6 +102,7 @@ class PromoterPaymentController extends Controller
             'payment_required' => !$paid && (int) $promoter->status === UserPromoter::PIN_STATUS_PENDING,
             'paid'             => (bool) $paid,
             'payment'          => $paid ? $this->settlement->present($paid) : null,
+            'refund'           => $refunded ? $this->settlement->present($refunded) : null,
             'last_attempt'     => $last ? $this->settlement->present($last) : null,
             'payer'            => $this->payerDefaults($user),
             'gateway'          => $this->gatewayInfo(),
@@ -381,6 +387,50 @@ class PromoterPaymentController extends Controller
         return $this->ok([
             'payment' => $this->settlement->present($payment),
         ], 'Offline payment recorded. You can now generate the pin.');
+    }
+
+    /**
+     * POST promoter-payment/refund (admin) — refund a paid request before its
+     * pin is activated. Full amount, in the same mode it was paid; the pin is
+     * voided and the promoter returns to their previous level.
+     *
+     * Online payments: refund them in the Omniware merchant dashboard first
+     * (the money goes back to the card/UPI/bank it came from), then record it
+     * here with that refund's reference.
+     */
+    public function refund(Request $request)
+    {
+        $validator = Validator::make($request->all(), [
+            'user_promoter_id' => 'required|integer',
+            'reference'        => 'nullable|string|max:64',
+            'note'             => 'nullable|string|max:255',
+        ]);
+        if ($validator->fails()) {
+            return response()->json(['errors' => $validator->errors()], 422);
+        }
+
+        $promoter = UserPromoter::where('id', $request->user_promoter_id)->where('is_deleted', 0)->first();
+        if (!$promoter) {
+            return $this->fail('Pin request not found.');
+        }
+
+        $adminId = Auth::id();
+        $result = $this->pins->refund($promoter, $request->reference, $request->note, $adminId);
+        if (is_string($result)) {
+            return $this->fail($result);
+        }
+
+        Log::info('Plan payment refunded', [
+            'user_promoter_id' => $promoter->id,
+            'order_id'         => $result->order_id,
+            'amount'           => $result->amount,
+            'refund_mode'      => $result->refund_mode,
+            'by'               => $adminId,
+        ]);
+
+        return $this->ok([
+            'payment' => $this->settlement->present($result),
+        ], 'Refund recorded. The pin has been cancelled.');
     }
 
     // ---------------------------------------------------------------------

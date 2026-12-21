@@ -26,7 +26,7 @@ return new class extends Migration
             $table->decimal('amount', 12, 2);
             $table->string('currency', 3)->default('INR');
             $table->string('mode', 4)->default('LIVE');
-            // 0 initiated, 1 success, 2 failed, 3 cancelled (PromoterPayment::STATUS_*)
+            // 0 initiated, 1 success, 2 failed, 3 cancelled, 4 refunded (PromoterPayment::STATUS_*)
             $table->tinyInteger('status')->default(0);
 
             // Hosted payment page (two-step integration).
@@ -54,6 +54,14 @@ return new class extends Migration
             $table->tinyInteger('hash_verified')->nullable();
             $table->dateTime('paid_at')->nullable();
             $table->json('gateway_response')->nullable();
+
+            // Refund — full amount, same mode it was paid in, only before the
+            // pin is activated. GATEWAY = refunded from the Omniware dashboard.
+            $table->dateTime('refunded_at')->nullable();
+            $table->string('refund_mode', 20)->nullable();
+            $table->string('refund_reference', 64)->nullable();
+            $table->string('refund_note', 255)->nullable();
+            $table->unsignedBigInteger('refunded_by')->nullable();
 
             $table->tinyInteger('is_active')->default(1);
             $table->tinyInteger('is_deleted')->default(0);
