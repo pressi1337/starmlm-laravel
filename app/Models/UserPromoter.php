@@ -95,6 +95,9 @@ class UserPromoter extends Model
      * if they have one, otherwise null). Idempotent; never touches a request
      * that has since been generated, activated, or rejected.
      *
+     * Requests with a successful payment, or an online payment started in the
+     * last 24 hours, are skipped (PromoterPinService::hasMoneyInFlight).
+     *
      * Pass $userId to limit the sweep to a single user (lazy fallback); omit it
      * to sweep everyone (maintenance middleware). Returns the number rejected.
      */
@@ -116,6 +119,13 @@ class UserPromoter extends Model
             // never clobbered.
             $fresh = self::find($promoter->id);
             if (!$fresh || $fresh->is_deleted || (int) $fresh->status !== self::PIN_STATUS_PENDING) {
+                continue;
+            }
+
+            // Never auto-reject a request the promoter has paid for, or one
+            // with an online payment still in progress — that would keep
+            // their money and give them nothing. An admin issues the pin.
+            if (app(\App\Services\PromoterPinService::class)->hasMoneyInFlight((int) $fresh->id)) {
                 continue;
             }
 

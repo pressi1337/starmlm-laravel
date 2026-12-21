@@ -3,6 +3,8 @@
 use Illuminate\Support\Facades\Route;
 use App\Http\Controllers\Auth\JwtAuthController;
 use App\Http\Controllers\V1\Api\PaymentTestController;
+use App\Http\Controllers\V1\Api\PromoterPaymentController;
+use App\Http\Controllers\V1\Api\OmniwareWebhookController;
 use App\Http\Controllers\V1\Api\DailyVideoController;
 use App\Http\Controllers\V1\Api\YoutubeController;
 use App\Http\Controllers\V1\Api\ScratchSetupController;
@@ -117,6 +119,9 @@ Route::middleware('jwt')->prefix('v1')->group(function () {
         Route::post('generate-pin', [UserPromoterController::class, 'generatePin']);
         Route::post('term-raised', [UserPromoterController::class, 'termRaised']);
         Route::post('pin-rejected', [UserPromoterController::class, 'pinRejected']);
+        // Record a plan payment collected outside the gateway (cash/UPI/bank),
+        // which unblocks Generate Pin for that request.
+        Route::post('promoter-payment/offline', [PromoterPaymentController::class, 'recordOffline']);
     });
 
     // Plan Product (promoter box fulfilment) — its own permission, so product
@@ -345,6 +350,10 @@ Route::middleware('userjwt')->prefix('v1')->group(function () {
     Route::post('user-day-training-mark-as-completed', [UserTrainingController::class, 'completeTraining']);
     Route::post('term-accepted', [UserPromoterController::class, 'termrAccepted']);
     Route::post('activate-pin', [UserPromoterController::class, 'activatePin']);
+    // Promoter plan payment (Omniware): what it costs, start it, see the result.
+    Route::get('promoter-payment/summary', [PromoterPaymentController::class, 'summary']);
+    Route::post('promoter-payment/initiate', [PromoterPaymentController::class, 'initiate'])->middleware('throttle:20,1');
+    Route::get('promoter-payment/status/{orderId}', [PromoterPaymentController::class, 'status'])->where('orderId', '[A-Za-z0-9]+');
     Route::get('user-promoters/list', [UserPromoterController::class, 'userPromotersList']);
     Route::get('user-promoter-video-get', [PromotionVideoController::class, 'userPromotionVideo']);
     Route::post('user-promoter-video-watched', [PromotionVideoController::class, 'markVideoWatched']);
@@ -428,4 +437,8 @@ Route::prefix('v1')->middleware('auth:jwt,userjwt')->group(function () {
 // the response hash, signed with our SALT, is what PaymentTestController checks.
 Route::prefix('v1')->middleware('throttle:60,1')->group(function () {
     Route::post('payments/omniware/test-return', [PaymentTestController::class, 'testReturn']);
+    // Promoter plan payments: browser return, and the server-to-server
+    // callback to set as "Payment Callback URL" in the Omniware dashboard.
+    Route::post('payments/omniware/return', [OmniwareWebhookController::class, 'gatewayReturn']);
+    Route::post('payments/omniware/callback', [OmniwareWebhookController::class, 'gatewayCallback']);
 });
