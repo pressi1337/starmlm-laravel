@@ -939,7 +939,7 @@ class BoxRequestController extends Controller
                 ->orderBy('id', $sort_direction)
                 ->get();
 
-            return Excel::download(new BoxRequestExport($rows), 'plan_product_requests.xlsx');
+            return Excel::download(new BoxRequestExport($rows), 'product_request_delivery.xlsx');
         } catch (\Throwable $e) {
             Log::error('BoxRequest export failed', ['error' => $e->getMessage()]);
             return response()->json(['success' => false, 'message' => 'Something went wrong'], 500);

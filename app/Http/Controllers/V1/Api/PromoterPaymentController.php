@@ -390,6 +390,49 @@ class PromoterPaymentController extends Controller
     }
 
     /**
+     * GET promoter-payment/history — every product pack payment of the
+     * logged-in promoter, newest first: online attempts (including failed
+     * and abandoned ones), offline collections, and refunds.
+     */
+    public function history()
+    {
+        $userId = (int) Auth::id();
+
+        $payments = PromoterPayment::where('user_id', $userId)
+            ->where('is_deleted', 0)
+            ->orderByDesc('id')
+            ->limit(200)
+            ->get();
+
+        $products = ProductPrice::whereIn('level', $payments->pluck('level')->unique()->all())
+            ->where('is_deleted', 0)
+            ->get()
+            ->keyBy('level');
+
+        $rows = $payments->map(function (PromoterPayment $p) use ($products) {
+            $row = $this->settlement->present($p);
+            $row['product_name'] = $products[$p->level]->product_name ?? null;
+            // An online attempt with no result after 30 minutes was abandoned
+            // on the payment page — say so instead of "processing" forever.
+            $row['display_status'] = (int) $p->status === PromoterPayment::STATUS_INITIATED
+                && $p->created_at && $p->created_at->lt(now()->subMinutes(30))
+                ? 'not_completed'
+                : $row['status_label'];
+            return $row;
+        })->values();
+
+        $sum = fn (int $status) => (float) $payments->where('status', $status)->sum('amount');
+
+        return $this->ok([
+            'payments' => $rows,
+            'totals'   => [
+                'paid'     => $sum(PromoterPayment::STATUS_SUCCESS) + $sum(PromoterPayment::STATUS_REFUNDED),
+                'refunded' => $sum(PromoterPayment::STATUS_REFUNDED),
+            ],
+        ]);
+    }
+
+    /**
      * POST promoter-payment/refund (admin) — refund a paid request before its
      * pin is activated. Full amount, in the same mode it was paid; the pin is
      * voided and the promoter returns to their previous level.

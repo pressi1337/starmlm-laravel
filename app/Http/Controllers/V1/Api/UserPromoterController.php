@@ -411,7 +411,7 @@ class UserPromoterController extends Controller
 
             return Excel::download(
                 new PinRequestExport($rows),
-                'pin_requests_' . date('Y-m-d_H-i-s') . '.xlsx'
+                'product_pack_requests_' . date('Y-m-d_H-i-s') . '.xlsx'
             );
         } catch (\Throwable $e) {
             Log::error('Pin Request export failed', ['error' => $e->getMessage()]);

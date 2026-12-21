@@ -49,8 +49,9 @@ class OmniwareWebhookController extends Controller
 
         // redirect_to was validated against OMNIWARE_ADMIN_HOSTS when stored.
         if ($payment && $payment->redirect_to) {
+            // Back to "Buy Product Pack", where the payment was made.
             return redirect()->away(
-                rtrim($payment->redirect_to, '/') . '/portal/user/plan-payment?order_id=' . urlencode($orderId)
+                rtrim($payment->redirect_to, '/') . '/portal/user/pin-requests?order_id=' . urlencode($orderId)
             );
         }
 

@@ -37,7 +37,7 @@ class SubAdminController extends Controller
         'can_suggestions.boolean'       => 'Suggestions permission must be true/false',
         'can_personal_documents.boolean' => 'Personal Documents permission must be true/false',
         'can_promotion_logs.boolean'    => 'Promotion Log permission must be true/false',
-        'can_plan_product.boolean'      => 'Plan Product permission must be true/false',
+        'can_plan_product.boolean'      => 'Product Request / Delivery permission must be true/false',
         'can_support_help.boolean'      => 'Support & Help permission must be true/false',
         'can_promotion_settings.boolean' => 'Promotion Settings permission must be true/false',
         'can_withdraw_requests.boolean' => 'Withdraw Request permission must be true/false',
@@ -77,7 +77,7 @@ class SubAdminController extends Controller
             return response()->json([
                 'success' => false,
                 'errors'  => [
-                    'permissions' => 'Grant at least one permission (Daily Videos, Promotion Videos, Promotion Log, Promotion Settings, Pin Requests, Plan Product, Withdraw Request, Support & Help, Suggestions, or Personal Documents).',
+                    'permissions' => 'Grant at least one permission (Daily Videos, Promotion Videos, Promotion Log, Promotion Settings, Product Pack Requests, Product Request / Delivery, Withdraw Request, Support & Help, Suggestions, or Personal Documents).',
                 ],
             ], 422);
         }
