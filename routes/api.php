@@ -356,6 +356,7 @@ Route::middleware('userjwt')->prefix('v1')->group(function () {
     // Promoter plan payment (Omniware): what it costs, start it, see the result.
     Route::get('promoter-payment/summary', [PromoterPaymentController::class, 'summary']);
     Route::get('promoter-payment/history', [PromoterPaymentController::class, 'history']);
+    Route::post('promoter-payment/choose', [PromoterPaymentController::class, 'choose']);
     Route::post('promoter-payment/initiate', [PromoterPaymentController::class, 'initiate'])->middleware('throttle:20,1');
     Route::get('promoter-payment/status/{orderId}', [PromoterPaymentController::class, 'status'])->where('orderId', '[A-Za-z0-9]+');
     Route::get('user-promoters/list', [UserPromoterController::class, 'userPromotersList']);

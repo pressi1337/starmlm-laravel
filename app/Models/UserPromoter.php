@@ -13,7 +13,15 @@ class UserPromoter extends Model
     const PIN_STATUS_ACTIVATED = 2;
     const PIN_STATUS_REJECTED = 3; 
     const PROMOTER_STATUS_CLOSED = 4;
+
+    // How the promoter chose to pay for the pack (payment_choice). NULL = not
+    // chosen yet, treated as ONLINE.
+    const PAYMENT_CHOICE_ONLINE = 'ONLINE';
+    const PAYMENT_CHOICE_CASH = 'CASH';
+
     protected $fillable = [
+        'payment_choice',
+        'payment_choice_at',
         'user_id',
         'level',
         'gift_delivery_type',

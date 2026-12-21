@@ -2657,3 +2657,28 @@ CREATE TABLE IF NOT EXISTS `promoter_payments` (
 
 -- ----- Rollback -----
 -- DROP TABLE `promoter_payments`;
+
+
+-- ============================================================
+-- 2026-12-21: Cash option on "Buy Product Pack".
+-- Equivalent of migration 2026_12_21_000002_add_payment_choice_to_user_promoters.
+-- How the promoter chose to pay: 'ONLINE' (UPI / card / net banking through
+-- Omniware) or 'CASH' (the full amount at the office, confirmed by an admin
+-- with Record Payment). NULL = not chosen yet, treated as ONLINE.
+-- ============================================================
+
+ALTER TABLE `user_promoters`
+    ADD COLUMN `payment_choice` VARCHAR(10) NULL DEFAULT NULL AFTER `status`,
+    ADD COLUMN `payment_choice_at` DATETIME NULL DEFAULT NULL AFTER `payment_choice`;
+
+-- If this server ALSO runs `php artisan migrate`, record the migration as done:
+-- INSERT INTO `migrations` (`migration`, `batch`)
+-- SELECT '2026_12_21_000002_add_payment_choice_to_user_promoters', IFNULL(MAX(`batch`),0)+1 FROM `migrations`;
+
+-- Promoters waiting to pay in cash:
+-- SELECT up.`id`, up.`user_id`, up.`level`, up.`payment_choice_at`
+-- FROM `user_promoters` up
+-- WHERE up.`payment_choice` = 'CASH' AND up.`status` = 0 AND up.`is_deleted` = 0;
+
+-- ----- Rollback -----
+-- ALTER TABLE `user_promoters` DROP COLUMN `payment_choice_at`, DROP COLUMN `payment_choice`;

@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\V1\Api;
 
 use App\Http\Controllers\Controller;
+use App\Models\PolicyPage;
 use App\Models\ProductPrice;
 use App\Models\PromoterPayment;
 use App\Models\User;
@@ -103,6 +104,9 @@ class PromoterPaymentController extends Controller
             'paid'             => (bool) $paid,
             'payment'          => $paid ? $this->settlement->present($paid) : null,
             'refund'           => $refunded ? $this->settlement->present($refunded) : null,
+            // ONLINE (default) or CASH — how the promoter chose to pay.
+            'payment_choice'   => $promoter->payment_choice ?: UserPromoter::PAYMENT_CHOICE_ONLINE,
+            'cash'             => $this->cashInfo(),
             'last_attempt'     => $last ? $this->settlement->present($last) : null,
             'payer'            => $this->payerDefaults($user),
             'gateway'          => $this->gatewayInfo(),
@@ -157,6 +161,11 @@ class PromoterPaymentController extends Controller
 
         if ((int) $user->promoter_status !== User::PROMOTER_STATUS_ACCEPTED_TERM) {
             return $this->fail('Please accept the Terms & Conditions before paying.');
+        }
+
+        // One mode per pack: a promoter who chose cash pays all of it in cash.
+        if ($promoter->payment_choice === UserPromoter::PAYMENT_CHOICE_CASH) {
+            return $this->fail('You chose to pay in cash. Switch to online payment first to pay online.');
         }
 
         $price = ProductPrice::forLevel($promoter->level);
@@ -336,6 +345,11 @@ class PromoterPaymentController extends Controller
             return $this->fail('This request is already paid.');
         }
 
+        if ($promoter->payment_choice === UserPromoter::PAYMENT_CHOICE_CASH
+            && strtoupper((string) $request->payment_mode) !== 'CASH') {
+            return $this->fail('The promoter chose to pay in cash. Record it as Cash.');
+        }
+
         // Full payment in ONE mode: the whole plan price in cash, or the whole
         // price by bank/UPI/cheque. Never a part, never a split.
         $price = ProductPrice::forLevel($promoter->level);
@@ -387,6 +401,69 @@ class PromoterPaymentController extends Controller
         return $this->ok([
             'payment' => $this->settlement->present($payment),
         ], 'Offline payment recorded. You can now generate the pin.');
+    }
+
+    /**
+     * POST promoter-payment/choose — the promoter picks how to pay for the
+     * pack: ONLINE (UPI / card / net banking) or CASH (the full amount at the
+     * office, which an admin then confirms). Can be changed until the pack is
+     * paid; never both — choosing cash hides online payment and vice versa.
+     */
+    public function choose(Request $request)
+    {
+        $validator = Validator::make($request->all(), [
+            'method' => 'required|string|in:ONLINE,CASH',
+        ]);
+        if ($validator->fails()) {
+            return response()->json(['errors' => $validator->errors()], 422);
+        }
+
+        $user = User::find(Auth::id());
+        $promoter = $this->latestRequest((int) $user->id);
+        if (!$promoter || (int) $promoter->status !== UserPromoter::PIN_STATUS_PENDING) {
+            return $this->fail('You have no product pack waiting for payment.');
+        }
+        if ((int) $user->promoter_status !== User::PROMOTER_STATUS_ACCEPTED_TERM) {
+            return $this->fail('Please accept the Terms & Conditions first.');
+        }
+        if ($this->pins->isPaid((int) $promoter->id)) {
+            return $this->fail('This product pack is already paid.');
+        }
+
+        $method = strtoupper((string) $request->input('method'));
+        if ($method === UserPromoter::PAYMENT_CHOICE_CASH) {
+            // An online payment may still be completing — don't let the same
+            // pack be paid twice, once online and once in cash.
+            $onlineInProgress = PromoterPayment::where('user_promoter_id', $promoter->id)
+                ->where('status', PromoterPayment::STATUS_INITIATED)
+                ->where('is_deleted', 0)
+                ->where('created_at', '>=', now()->subMinutes(30))
+                ->exists();
+            if ($onlineInProgress) {
+                return $this->fail('Your online payment is still being processed. Please wait a few minutes before choosing cash.');
+            }
+        }
+
+        $promoter->payment_choice = $method;
+        $promoter->payment_choice_at = now();
+        $promoter->save();
+
+        return $this->ok([
+            'payment_choice' => $method,
+        ], $method === UserPromoter::PAYMENT_CHOICE_CASH
+            ? 'Cash payment selected. Pay the full amount at our office.'
+            : 'Online payment selected.');
+    }
+
+    /** Where and how to pay in cash — the company's contact details. */
+    private function cashInfo(): array
+    {
+        return [
+            'company' => PolicyPage::COMPANY_NAME,
+            'address' => PolicyPage::COMPANY_ADDRESS,
+            'phone'   => PolicyPage::COMPANY_PHONE,
+            'hours'   => PolicyPage::COMPANY_HOURS,
+        ];
     }
 
     /**

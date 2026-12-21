@@ -47,15 +47,23 @@ class PolicyPage extends Model
      * cancellation and delivery rules confirmed by the business on
      * 26 October 2026. GSTIN, PAN and CIN are deliberately not published.
      */
+    // Company contact details, confirmed by the business on 26 October 2026.
+    // Also shown to promoters who choose to pay for a product pack in cash.
+    const COMPANY_NAME    = 'Star Up World Marketing Private Limited';
+    const COMPANY_ADDRESS = 'SF No 140/2A2, Maniyarakuppam X Road, Ambur, Vaniyambadi, Vellore – 635802, Tamil Nadu, India';
+    const COMPANY_PHONE   = '+91 8903153777';
+    const COMPANY_EMAIL   = 'starupworldmarketing@gmail.com';
+    const COMPANY_HOURS   = '10:00 AM to 7:00 PM, all 7 days';
+
     public static function defaults(): array
     {
         // Confirmed by the business on 26 October 2026. GSTIN, PAN and CIN are
         // deliberately NOT published on these pages.
-        $company = 'Star Up World Marketing Private Limited';
-        $address = 'SF No 140/2A2, Maniyarakuppam X Road, Ambur, Vaniyambadi, Vellore – 635802, Tamil Nadu, India';
-        $phone   = '+91 8903153777';
-        $email   = 'starupworldmarketing@gmail.com';
-        $hours   = '10:00 AM to 7:00 PM, all 7 days';
+        $company = self::COMPANY_NAME;
+        $address = self::COMPANY_ADDRESS;
+        $phone   = self::COMPANY_PHONE;
+        $email   = self::COMPANY_EMAIL;
+        $hours   = self::COMPANY_HOURS;
         $officer = 'Dinesh Babu';
         $updated = 'This policy was last updated on 26 October 2026.';
 
