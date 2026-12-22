@@ -152,6 +152,97 @@ class PromoterPinService
     }
 
     /**
+     * Refund ONE online part of a pack, leaving the rest of the pack alone.
+     *
+     * Allowed only when it cannot leave a pin without full money behind it:
+     *   - the pin is not issued yet (the pack stays open; the balance goes
+     *     back up and the promoter can pay again), or
+     *   - the pack is overpaid and what remains still covers the amount due
+     *     (e.g. a payment that went through twice) — pin and pack unchanged.
+     * Anything else is a whole-pack refund (refund()).
+     *
+     * Cash/offline payments are one full payment and are refunded with the
+     * whole pack.
+     *
+     * @return PromoterPayment|string The refunded part, or why it was refused.
+     */
+    public function refundPart(UserPromoter $promoter, string $orderId, ?string $reference, ?string $note, ?int $actorId): PromoterPayment|string
+    {
+        return DB::transaction(function () use ($promoter, $orderId, $reference, $note, $actorId) {
+            $row = UserPromoter::whereKey($promoter->id)->lockForUpdate()->first();
+            if (!$row || $row->is_deleted) {
+                return 'Pin request not found.';
+            }
+
+            $part = PromoterPayment::where('user_promoter_id', $row->id)
+                ->where('order_id', $orderId)
+                ->where('is_deleted', 0)
+                ->lockForUpdate()
+                ->first();
+            if (!$part) {
+                return 'That payment does not belong to this request.';
+            }
+
+            $why = $this->partRefundBlocker($row, $part);
+            if ($why !== null) {
+                return $why;
+            }
+
+            $reference = trim((string) $reference);
+            if ($reference === '') {
+                return 'Enter the refund reference from the Omniware dashboard.';
+            }
+
+            $part->fill([
+                'status'           => PromoterPayment::STATUS_REFUNDED,
+                'refunded_at'      => now(),
+                'refund_mode'      => PromoterPayment::REFUND_MODE_GATEWAY,
+                'refund_reference' => mb_substr($reference, 0, 64),
+                'refund_note'      => $note !== null && $note !== '' ? mb_substr($note, 0, 255) : null,
+                'refunded_by'      => $actorId,
+                'updated_by'       => $actorId,
+            ])->save();
+
+            return $part->fresh();
+        });
+    }
+
+    /**
+     * Why this one part cannot be refunded on its own, or null when it can.
+     * Shared by refundPart() and the console, which greys the part out.
+     */
+    public function partRefundBlocker(UserPromoter $promoter, PromoterPayment $part): ?string
+    {
+        if ((int) $part->status !== PromoterPayment::STATUS_SUCCESS) {
+            return 'This payment is not a paid part.';
+        }
+        if ($part->settled_via === 'offline') {
+            return 'Cash / offline payments are refunded with the whole pack.';
+        }
+
+        $status = (int) $promoter->status;
+        if ($status === UserPromoter::PIN_STATUS_ACTIVATED) {
+            return 'The pin is already activated. Refunds are only possible before activation.';
+        }
+        if (!in_array($status, [UserPromoter::PIN_STATUS_PENDING, UserPromoter::PIN_STATUS_APPROVED], true)) {
+            return 'This request is closed.';
+        }
+
+        // Pin not issued yet: the pack simply stays open with a bigger balance.
+        if ($status === UserPromoter::PIN_STATUS_PENDING) {
+            return null;
+        }
+
+        // Pin issued: only an overpayment can be handed back on its own.
+        $due = $this->amountDue($promoter);
+        $remaining = $this->paidTotal((int) $promoter->id) - (float) $part->amount;
+        if ($due !== null && $remaining + 0.009 >= $due) {
+            return null;
+        }
+        return 'The pin is issued; refunding only this part would leave the pack underpaid. Refund the whole pack instead.';
+    }
+
+    /**
      * What this request has to be paid in total: the price fixed when its
      * first payment started, else the current Product Prices price. Null when
      * the level has no price.

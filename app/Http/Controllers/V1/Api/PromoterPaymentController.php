@@ -128,6 +128,14 @@ class PromoterPaymentController extends Controller
             'min_part'         => min($this->minPart(), $balance),
             'in_flight'        => $this->pins->inFlightAmount((int) $promoter->id),
             'parts'            => $parts->map(fn ($p) => $this->settlement->present($p))->values(),
+            // Parts refunded on their own while the pack stayed open.
+            'refunded_parts'   => (int) $promoter->status === UserPromoter::PROMOTER_STATUS_CLOSED ? [] : PromoterPayment::where('user_promoter_id', $promoter->id)
+                ->where('status', PromoterPayment::STATUS_REFUNDED)
+                ->where('is_deleted', 0)
+                ->orderBy('id')
+                ->get()
+                ->map(fn ($p) => $this->settlement->present($p))
+                ->values(),
             // Once an online part is paid the rest must be online too.
             'choice_locked'    => $paidAmount > 0,
             'payment'          => $paid ? $this->settlement->present($paid) : null,
@@ -599,6 +607,8 @@ class PromoterPaymentController extends Controller
     {
         $validator = Validator::make($request->all(), [
             'user_promoter_id' => 'required|integer',
+            // Set = refund only this one online part; omitted = the whole pack.
+            'order_id'         => 'nullable|string|max:30',
             'reference'        => 'nullable|string|max:64',
             'note'             => 'nullable|string|max:255',
         ]);
@@ -612,12 +622,15 @@ class PromoterPaymentController extends Controller
         }
 
         $adminId = Auth::id();
-        $result = $this->pins->refund($promoter, $request->reference, $request->note, $adminId);
+        $onePart = $request->filled('order_id');
+        $result = $onePart
+            ? $this->pins->refundPart($promoter, (string) $request->order_id, $request->reference, $request->note, $adminId)
+            : $this->pins->refund($promoter, $request->reference, $request->note, $adminId);
         if (is_string($result)) {
             return $this->fail($result);
         }
 
-        Log::info('Plan payment refunded', [
+        Log::info($onePart ? 'Plan payment part refunded' : 'Plan payment refunded', [
             'user_promoter_id' => $promoter->id,
             'order_id'         => $result->order_id,
             'amount'           => $result->amount,
@@ -627,7 +640,9 @@ class PromoterPaymentController extends Controller
 
         return $this->ok([
             'payment' => $this->settlement->present($result),
-        ], 'Refund recorded. The pin has been cancelled.');
+        ], $onePart
+            ? 'Refund of this part recorded.'
+            : 'Refund recorded. The pin has been cancelled.');
     }
 
     // ---------------------------------------------------------------------

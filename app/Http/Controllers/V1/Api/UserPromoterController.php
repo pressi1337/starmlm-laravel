@@ -270,7 +270,8 @@ class UserPromoterController extends Controller
         // keep Generate Pin closed until the money is in. One query per page.
         $payments = $this->planPaymentsFor($user_promoters->pluck('id')->all());
 
-        $user_promoters = $user_promoters->map(function ($user_promoter) use ($payments) {
+        $pins = app(PromoterPinService::class);
+        $user_promoters = $user_promoters->map(function ($user_promoter) use ($payments, $pins) {
                 $user_promoter->created_at_formatted = $user_promoter->created_at
                     ? $user_promoter->created_at->format('d-m-Y h:i A')
                     : '-';
@@ -287,7 +288,10 @@ class UserPromoterController extends Controller
                     : ($price ? (float) $price->price : null);
                 $paidAmount = round((float) $successes->sum('amount'), 2);
                 $balance = $due === null ? null : max(0.0, round($due - $paidAmount, 2));
-                $refunded = $successes->isEmpty() && $refunds->isNotEmpty();
+                // "Refunded" = the whole pack was refunded and closed. A part
+                // refunded while the pack stays open is not that.
+                $refunded = $successes->isEmpty() && $refunds->isNotEmpty()
+                    && (int) $user_promoter->status === UserPromoter::PROMOTER_STATUS_CLOSED;
                 // Newest money row — the one the console shows details for.
                 $paid = $successes->sortByDesc('id')->first() ?? $refunds->sortByDesc('id')->first();
 
@@ -305,6 +309,16 @@ class UserPromoterController extends Controller
                     [UserPromoter::PIN_STATUS_PENDING, UserPromoter::PIN_STATUS_APPROVED],
                     true
                 );
+                // Each paid part, and whether it can be refunded on its own.
+                $user_promoter->parts = $successes->sortBy('id')->values()->map(fn ($p) => [
+                    'order_id'       => $p->order_id,
+                    'amount'         => (float) $p->amount,
+                    'paid_at'        => $p->paid_at,
+                    'transaction_id' => $p->transaction_id,
+                    'payment_mode'   => $p->payment_mode,
+                    'is_offline'     => $p->settled_via === 'offline',
+                    'refund_blocker' => $pins->partRefundBlocker($user_promoter, $p),
+                ])->all();
                 $user_promoter->payment = $paid ? [
                     'order_id'     => $paid->order_id,
                     'amount'       => $refunded ? (float) $refunds->sum('amount') : $paidAmount,
