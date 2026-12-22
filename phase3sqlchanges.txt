@@ -2682,3 +2682,29 @@ ALTER TABLE `user_promoters`
 
 -- ----- Rollback -----
 -- ALTER TABLE `user_promoters` DROP COLUMN `payment_choice_at`, DROP COLUMN `payment_choice`;
+
+-- =====================================================================
+-- 2026-12-22 — Part payments for product packs (online only)
+-- Equivalent of migration 2026_12_22_000001_add_payable_amount_to_user_promoters.
+-- Online payments may come in parts (e.g. 5,000 as 2,000 + 1,000 + 2,000);
+-- the pin is issued once the successful payments add up to payable_amount.
+-- payable_amount is the pack price fixed when the first payment starts, so a
+-- Product Prices change half-way through does not move the target.
+-- Cash stays one full payment. NULL = no payment yet (current price applies).
+-- =====================================================================
+ALTER TABLE `user_promoters`
+    ADD COLUMN `payable_amount` DECIMAL(12,2) NULL DEFAULT NULL AFTER `payment_choice_at`;
+
+-- If this server ALSO runs `php artisan migrate`, record the migration as done:
+-- INSERT INTO `migrations` (`migration`, `batch`)
+-- SELECT '2026_12_22_000001_add_payable_amount_to_user_promoters', IFNULL(MAX(`batch`),0)+1 FROM `migrations`;
+
+-- Packs part-paid online (paid so far vs. target):
+-- SELECT up.`id`, up.`user_id`, up.`payable_amount`, SUM(pp.`amount`) AS paid
+-- FROM `user_promoters` up
+-- JOIN `promoter_payments` pp ON pp.`user_promoter_id` = up.`id` AND pp.`status` = 1 AND pp.`is_deleted` = 0
+-- WHERE up.`status` = 0 AND up.`is_deleted` = 0
+-- GROUP BY up.`id` HAVING paid < up.`payable_amount`;
+
+-- ----- Rollback -----
+-- ALTER TABLE `user_promoters` DROP COLUMN `payable_amount`;

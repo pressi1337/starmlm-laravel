@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Models\ProductPrice;
 use App\Models\PromoterPayment;
 use App\Models\User;
 use App\Models\UserPromoter;
@@ -104,7 +105,7 @@ class PromoterPinService
                     : 'Enter the refund reference (UTR / transaction / cheque number).';
             }
 
-            // A request can in principle carry two successes (a double charge);
+            // A request paid online in parts carries several successes;
             // refunding the request returns every one of them.
             PromoterPayment::where('user_promoter_id', $row->id)
                 ->where('status', PromoterPayment::STATUS_SUCCESS)
@@ -150,8 +151,63 @@ class PromoterPinService
         });
     }
 
-    /** True when a successful payment (online or offline) exists for this request. */
+    /**
+     * What this request has to be paid in total: the price fixed when its
+     * first payment started, else the current Product Prices price. Null when
+     * the level has no price.
+     */
+    public function amountDue(UserPromoter $promoter): ?float
+    {
+        if ($promoter->payable_amount !== null && (float) $promoter->payable_amount > 0) {
+            return round((float) $promoter->payable_amount, 2);
+        }
+        $price = ProductPrice::forLevel($promoter->level);
+        return $price && (float) $price->price > 0 ? round((float) $price->price, 2) : null;
+    }
+
+    /** Fix the target amount on the request when its first payment starts. */
+    public function lockAmountDue(UserPromoter $promoter, float $amount): void
+    {
+        if ($promoter->payable_amount === null) {
+            $promoter->payable_amount = round($amount, 2);
+            $promoter->save();
+        }
+    }
+
+    /** Sum of the successful payments on this request. */
+    public function paidTotal(int $userPromoterId): float
+    {
+        return round((float) PromoterPayment::where('user_promoter_id', $userPromoterId)
+            ->where('status', PromoterPayment::STATUS_SUCCESS)
+            ->where('is_deleted', 0)
+            ->sum('amount'), 2);
+    }
+
+    /** What is still left to pay (never negative). */
+    public function balance(UserPromoter $promoter): float
+    {
+        $due = $this->amountDue($promoter);
+        return $due === null ? 0.0 : max(0.0, round($due - $this->paidTotal((int) $promoter->id), 2));
+    }
+
+    /**
+     * True when the request is paid IN FULL: its successful payments (one
+     * cash/offline payment, or one or more online parts) add up to the
+     * amount due.
+     */
     public function isPaid(int $userPromoterId): bool
+    {
+        $promoter = UserPromoter::find($userPromoterId);
+        if (!$promoter) {
+            return false;
+        }
+        $due = $this->amountDue($promoter);
+        $paid = $this->paidTotal($userPromoterId);
+        return $paid > 0 && $due !== null && $paid + 0.009 >= $due;
+    }
+
+    /** True once any money (even one online part) is in on this request. */
+    public function hasAnyPayment(int $userPromoterId): bool
     {
         return PromoterPayment::where('user_promoter_id', $userPromoterId)
             ->where('status', PromoterPayment::STATUS_SUCCESS)
@@ -159,7 +215,7 @@ class PromoterPinService
             ->exists();
     }
 
-    /** The payment that paid for this request (newest), or null. */
+    /** The newest successful payment on this request, or null. */
     public function paidPayment(int $userPromoterId): ?PromoterPayment
     {
         return PromoterPayment::where('user_promoter_id', $userPromoterId)
@@ -167,6 +223,30 @@ class PromoterPinService
             ->where('is_deleted', 0)
             ->orderByDesc('id')
             ->first();
+    }
+
+    /** Successful payments on this request, oldest first — the paid parts. */
+    public function paidParts(int $userPromoterId)
+    {
+        return PromoterPayment::where('user_promoter_id', $userPromoterId)
+            ->where('status', PromoterPayment::STATUS_SUCCESS)
+            ->where('is_deleted', 0)
+            ->orderBy('id')
+            ->get();
+    }
+
+    /**
+     * Total of online attempts started in the last $minutes with no result
+     * yet — money that may still land and must be counted before letting
+     * another part (or cash) start, or the pack could be overpaid.
+     */
+    public function inFlightAmount(int $userPromoterId, int $minutes = 30): float
+    {
+        return round((float) PromoterPayment::where('user_promoter_id', $userPromoterId)
+            ->where('status', PromoterPayment::STATUS_INITIATED)
+            ->where('is_deleted', 0)
+            ->where('created_at', '>=', now()->subMinutes($minutes))
+            ->sum('amount'), 2);
     }
 
     /**

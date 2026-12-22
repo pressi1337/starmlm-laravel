@@ -279,21 +279,35 @@ class UserPromoterController extends Controller
                     : '-';
 
                 $price = ProductPrice::forLevel($user_promoter->level);
-                $paid = $payments[$user_promoter->id] ?? null;
-                $refunded = $paid && (int) $paid->status === PromoterPayment::STATUS_REFUNDED;
-                $user_promoter->plan_amount = $price ? (float) $price->price : null;
+                $rows = $payments[$user_promoter->id] ?? collect();
+                $successes = $rows->where('status', PromoterPayment::STATUS_SUCCESS);
+                $refunds = $rows->where('status', PromoterPayment::STATUS_REFUNDED);
+                $due = $user_promoter->payable_amount !== null
+                    ? (float) $user_promoter->payable_amount
+                    : ($price ? (float) $price->price : null);
+                $paidAmount = round((float) $successes->sum('amount'), 2);
+                $balance = $due === null ? null : max(0.0, round($due - $paidAmount, 2));
+                $refunded = $successes->isEmpty() && $refunds->isNotEmpty();
+                // Newest money row — the one the console shows details for.
+                $paid = $successes->sortByDesc('id')->first() ?? $refunds->sortByDesc('id')->first();
+
+                $user_promoter->plan_amount = $due;
                 $user_promoter->plan_product = $price ? $price->product_name : null;
-                $user_promoter->is_paid = $paid && !$refunded;
+                $user_promoter->paid_amount = $paidAmount;
+                $user_promoter->balance = $balance;
+                $user_promoter->parts_count = $successes->count();
+                $user_promoter->is_paid = $paidAmount > 0 && $balance !== null && $balance <= 0.009;
+                $user_promoter->is_part_paid = $paidAmount > 0 && !$user_promoter->is_paid;
                 $user_promoter->is_refunded = $refunded;
-                // Refund is possible from payment until the pin is activated.
-                $user_promoter->can_refund = $paid && !$refunded && in_array(
+                // Refund is possible from the first payment until the pin is activated.
+                $user_promoter->can_refund = $paidAmount > 0 && in_array(
                     (int) $user_promoter->status,
                     [UserPromoter::PIN_STATUS_PENDING, UserPromoter::PIN_STATUS_APPROVED],
                     true
                 );
                 $user_promoter->payment = $paid ? [
                     'order_id'     => $paid->order_id,
-                    'amount'       => (float) $paid->amount,
+                    'amount'       => $refunded ? (float) $refunds->sum('amount') : $paidAmount,
                     'payment_mode' => $paid->payment_mode,
                     'settled_via'  => $paid->settled_via,
                     'is_offline'   => $paid->settled_via === 'offline',
@@ -325,8 +339,8 @@ class UserPromoterController extends Controller
     }
 
     /**
-     * The paid (or refunded) plan payment for each of $promoterIds, keyed by
-     * request id. If a request somehow has two, the newest wins.
+     * The paid (or refunded) plan payments for each of $promoterIds, grouped
+     * by request id — several when a pack is paid online in parts.
      */
     private function planPaymentsFor(array $promoterIds)
     {
@@ -339,7 +353,7 @@ class UserPromoterController extends Controller
             ->where('is_deleted', 0)
             ->orderBy('id')
             ->get()
-            ->keyBy('user_promoter_id');
+            ->groupBy('user_promoter_id');
     }
 
     /**

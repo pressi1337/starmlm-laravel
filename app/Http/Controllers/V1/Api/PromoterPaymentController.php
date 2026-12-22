@@ -24,19 +24,29 @@ use Throwable;
  *   request upgrade -> terms raised -> terms accepted -> PAY HERE -> pin
  *   issued automatically -> user activates the pin.
  *
- * The amount is the Product Prices sales price for the level being upgraded
- * to, read on the server every time. The client never sends an amount, so a
- * tampered request cannot change what is charged.
+ * The amount due is the Product Prices sales price for the level, read on
+ * the server and fixed on the request when its first payment starts.
  *
- * A successful payment issues the pin on its own (PaymentSettlement), so the
- * user is not left waiting for an admin after paying. An admin can instead
- * record an offline payment for a promoter who paid in cash, which unblocks
- * the Generate Pin action on the console.
+ * ONLINE may be paid in parts (e.g. 5,000 as 2,000 + 1,000 + 2,000): the
+ * client says how much of the balance to pay now, and the server only checks
+ * it fits (>= the minimum part, <= the balance). When the parts add up to the
+ * amount due the pin is issued on its own (PaymentSettlement).
+ *
+ * CASH is one full payment that an admin records, which unblocks Generate Pin.
+ *
+ * Never both: once any online part is paid the pack is online-only, and a
+ * pack recorded in cash is paid in full.
  */
 class PromoterPaymentController extends Controller
 {
     /** Offline payment methods an admin may record. */
     private const OFFLINE_MODES = ['CASH', 'UPI', 'BANK', 'CHEQUE'];
+
+    /**
+     * Smallest online part, in rupees. A balance below this is paid in one
+     * go (so a ₹2 test pack still works; the gateway's own minimum is ₹2).
+     */
+    public const MIN_PART_AMOUNT = 100;
 
     public function __construct(
         private OmniwareGateway $gateway,
@@ -70,7 +80,12 @@ class PromoterPaymentController extends Controller
         }
 
         $price = ProductPrice::forLevel($promoter->level);
-        $paid = $this->pins->paidPayment((int) $promoter->id);
+        $due = $this->pins->amountDue($promoter);
+        $paidAmount = $this->pins->paidTotal((int) $promoter->id);
+        $balance = $due === null ? 0.0 : max(0.0, round($due - $paidAmount, 2));
+        $fullyPaid = $paidAmount > 0 && $due !== null && $balance <= 0.009;
+        $paid = $fullyPaid ? $this->pins->paidPayment((int) $promoter->id) : null;
+        $parts = $this->pins->paidParts((int) $promoter->id);
         $last = PromoterPayment::where('user_promoter_id', $promoter->id)
             ->where('is_deleted', 0)
             ->orderByDesc('id')
@@ -100,8 +115,17 @@ class PromoterPaymentController extends Controller
             // Only an unpaid request still waiting for a pin needs paying. A
             // paid one has already been issued its pin, so it is no longer
             // PENDING and the app shows nothing to pay.
-            'payment_required' => !$paid && (int) $promoter->status === UserPromoter::PIN_STATUS_PENDING,
-            'paid'             => (bool) $paid,
+            'payment_required' => !$fullyPaid && (int) $promoter->status === UserPromoter::PIN_STATUS_PENDING,
+            'paid'             => $fullyPaid,
+            // Part payments (online only): what is due, what is in, what is left.
+            'amount_due'       => $due,
+            'paid_amount'      => $paidAmount,
+            'balance'          => $balance,
+            'min_part'         => (float) min(self::MIN_PART_AMOUNT, $balance),
+            'in_flight'        => $this->pins->inFlightAmount((int) $promoter->id),
+            'parts'            => $parts->map(fn ($p) => $this->settlement->present($p))->values(),
+            // Once an online part is paid the rest must be online too.
+            'choice_locked'    => $paidAmount > 0,
             'payment'          => $paid ? $this->settlement->present($paid) : null,
             'refund'           => $refunded ? $this->settlement->present($refunded) : null,
             // ONLINE (default) or CASH — how the promoter chose to pay.
@@ -125,6 +149,9 @@ class PromoterPaymentController extends Controller
 
         $validator = Validator::make($request->all(), [
             'return_origin' => 'required|url|max:255',
+            // How much of the balance to pay now (online part payment).
+            // Omitted = the whole balance.
+            'amount'        => 'nullable|numeric|min:1',
             // Prefilled from the profile; the app lets the user correct them
             // because the gateway rejects a request with any of them missing.
             'name'          => 'nullable|string|max:100',
@@ -169,8 +196,27 @@ class PromoterPaymentController extends Controller
         }
 
         $price = ProductPrice::forLevel($promoter->level);
-        if (!$price || (float) $price->price <= 0) {
+        $due = $this->pins->amountDue($promoter);
+        if (!$price || $due === null) {
             return $this->fail('The price for this plan is not set up yet. Please contact support.');
+        }
+
+        // How much to charge now: the client picks a part of the balance; the
+        // server decides whether it fits. Money that may still land from an
+        // attempt in progress counts as taken, so the pack cannot be overpaid.
+        $balance = $this->pins->balance($promoter);
+        $inFlight = $this->pins->inFlightAmount((int) $promoter->id);
+        $open = round($balance - $inFlight, 2);
+        if ($open <= 0) {
+            return $this->fail('A payment of Rs. ' . number_format($inFlight, 2) . ' is still being processed. Please wait a few minutes, or check it in My Payments History.');
+        }
+        $amount = $request->filled('amount') ? round((float) $request->input('amount'), 2) : $open;
+        if ($amount - $open > 0.009) {
+            return $this->fail('You can pay at most Rs. ' . number_format($open, 2) . ' (the balance' . ($inFlight > 0 ? ' not already in progress' : '') . ').');
+        }
+        $minPart = min((float) self::MIN_PART_AMOUNT, $open);
+        if ($amount + 0.009 < $minPart) {
+            return $this->fail('The smallest part you can pay is Rs. ' . number_format($minPart, 2) . '.');
         }
 
         // Payer details: profile first, the app's corrections on top. Built
@@ -207,12 +253,20 @@ class PromoterPaymentController extends Controller
             ], 422);
         }
 
+        // Paying online locks the pack to online and fixes its target amount.
+        $this->pins->lockAmountDue($promoter, $due);
+        if ($promoter->payment_choice !== UserPromoter::PAYMENT_CHOICE_ONLINE) {
+            $promoter->payment_choice = UserPromoter::PAYMENT_CHOICE_ONLINE;
+            $promoter->payment_choice_at = now();
+            $promoter->save();
+        }
+
         $payment = PromoterPayment::create([
             'user_id'          => $user->id,
             'user_promoter_id' => $promoter->id,
             'level'            => (int) $promoter->level,
             'order_id'         => PromoterPayment::newOrderId(),
-            'amount'           => round((float) $price->price, 2),
+            'amount'           => $amount,
             'currency'         => 'INR',
             'mode'             => $this->gateway->mode(),
             'status'           => PromoterPayment::STATUS_INITIATED,
@@ -226,7 +280,8 @@ class PromoterPaymentController extends Controller
             'mode'        => $payment->mode,
             'amount'      => number_format((float) $payment->amount, 2, '.', ''),
             'currency'    => 'INR',
-            'description' => $price->product_name . ' - ' . ProductPrice::levelLabel($promoter->level),
+            'description' => $price->product_name . ' - ' . ProductPrice::levelLabel($promoter->level)
+                . ($amount + 0.009 < $balance ? ' (part payment)' : ''),
             'name'        => $payer['name'],
             'email'       => $payer['email'],
             'phone'       => $payer['phone'],
@@ -265,6 +320,7 @@ class PromoterPaymentController extends Controller
             'order_id'        => $payment->order_id,
             'payment_url'     => $page['url'],
             'amount'          => (float) $payment->amount,
+            'balance_after'   => max(0.0, round($balance - $amount, 2)),
             'expiry_datetime' => $page['expiry_datetime'],
         ], 'Payment page created');
     }
@@ -302,6 +358,9 @@ class PromoterPaymentController extends Controller
                 // The pin itself is never returned here — the user reads it on
                 // their pin screen, which is also where they activate it.
                 'pin_ready' => (int) $promoter->status === UserPromoter::PIN_STATUS_APPROVED,
+                'amount_due'  => $this->pins->amountDue($promoter),
+                'paid_amount' => $this->pins->paidTotal((int) $promoter->id),
+                'balance'     => $this->pins->balance($promoter),
             ] : null,
         ]);
     }
@@ -345,6 +404,14 @@ class PromoterPaymentController extends Controller
             return $this->fail('This request is already paid.');
         }
 
+        // Cash/offline is one full payment. A pack the promoter has started
+        // paying online in parts is finished online.
+        if ($this->pins->hasAnyPayment((int) $promoter->id)) {
+            return $this->fail('The promoter is paying this pack online in parts (Rs. '
+                . number_format($this->pins->paidTotal((int) $promoter->id), 2)
+                . ' paid). The balance must also be paid online.');
+        }
+
         if ($promoter->payment_choice === UserPromoter::PAYMENT_CHOICE_CASH
             && strtoupper((string) $request->payment_mode) !== 'CASH') {
             return $this->fail('The promoter chose to pay in cash. Record it as Cash.');
@@ -352,11 +419,10 @@ class PromoterPaymentController extends Controller
 
         // Full payment in ONE mode: the whole plan price in cash, or the whole
         // price by bank/UPI/cheque. Never a part, never a split.
-        $price = ProductPrice::forLevel($promoter->level);
-        if (!$price || (float) $price->price <= 0) {
+        $planAmount = $this->pins->amountDue($promoter);
+        if ($planAmount === null) {
             return $this->fail('No price is set for this level in Product Prices.');
         }
-        $planAmount = round((float) $price->price, 2);
         if ($request->filled('amount') && abs((float) $request->amount - $planAmount) > 0.009) {
             return $this->fail('Only the full plan price of Rs. ' . number_format($planAmount, 2) . ' can be recorded. Part payments are not accepted.');
         }
@@ -373,6 +439,7 @@ class PromoterPaymentController extends Controller
         }
 
         $adminId = Auth::id();
+        $this->pins->lockAmountDue($promoter, $planAmount);
         $payment = PromoterPayment::create([
             'user_id'          => $promoter->user_id,
             'user_promoter_id' => $promoter->id,
@@ -406,8 +473,8 @@ class PromoterPaymentController extends Controller
     /**
      * POST promoter-payment/choose — the promoter picks how to pay for the
      * pack: ONLINE (UPI / card / net banking) or CASH (the full amount at the
-     * office, which an admin then confirms). Can be changed until the pack is
-     * paid; never both — choosing cash hides online payment and vice versa.
+     * office, which an admin then confirms). Can be changed until money comes
+     * in; once any online part is paid the rest must be online too.
      */
     public function choose(Request $request)
     {
@@ -431,6 +498,9 @@ class PromoterPaymentController extends Controller
         }
 
         $method = strtoupper((string) $request->input('method'));
+        if ($method === UserPromoter::PAYMENT_CHOICE_CASH && $this->pins->hasAnyPayment((int) $promoter->id)) {
+            return $this->fail('You have already paid part of this pack online. Please pay the balance online too.');
+        }
         if ($method === UserPromoter::PAYMENT_CHOICE_CASH) {
             // An online payment may still be completing — don't let the same
             // pack be paid twice, once online and once in cash.

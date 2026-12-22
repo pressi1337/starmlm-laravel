@@ -22,6 +22,7 @@ class UserPromoter extends Model
     protected $fillable = [
         'payment_choice',
         'payment_choice_at',
+        'payable_amount',
         'user_id',
         'level',
         'gift_delivery_type',

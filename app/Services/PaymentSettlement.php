@@ -76,26 +76,25 @@ class PaymentSettlement
             }
             $row->save();
 
-            // The money is in: issue the pin now, so the promoter is not left
-            // waiting for an admin. PromoterPinService is idempotent, so the
-            // return and the callback racing here is harmless.
+            // Money is in. Online payments may come in parts, so the pin is
+            // issued only once the parts add up to the amount due — then at
+            // once, so the promoter is not left waiting for an admin.
+            // PromoterPinService is idempotent, so the return and the callback
+            // racing here is harmless.
             if ($status === PromoterPayment::STATUS_SUCCESS) {
-                $duplicate = PromoterPayment::where('user_promoter_id', $row->user_promoter_id)
-                    ->where('id', '!=', $row->id)
-                    ->where('status', PromoterPayment::STATUS_SUCCESS)
-                    ->where('is_deleted', 0)
-                    ->exists();
-                if ($duplicate) {
-                    Log::critical('Plan paid twice — refund this payment', [
+                $promoter = UserPromoter::find($row->user_promoter_id);
+                $due = $promoter ? $this->pins->amountDue($promoter) : null;
+                $paid = $this->pins->paidTotal((int) $row->user_promoter_id);
+
+                if ($due !== null && $paid - $due > 0.009) {
+                    Log::critical('Plan overpaid — refund the excess', [
                         'order_id' => $row->order_id, 'user_promoter_id' => $row->user_promoter_id,
+                        'due' => $due, 'paid' => $paid,
                     ]);
                 }
 
-                $promoter = UserPromoter::find($row->user_promoter_id);
-                if ($promoter && !$promoter->is_deleted
-                    && (int) $promoter->status === UserPromoter::PIN_STATUS_PENDING) {
-                    $this->pins->generate($promoter);
-                } else {
+                if (!$promoter || $promoter->is_deleted
+                    || (int) $promoter->status !== UserPromoter::PIN_STATUS_PENDING) {
                     // Paid, but the request was rejected/closed meanwhile. The
                     // money must be refunded or the pin issued by hand.
                     Log::critical('Plan payment succeeded for a request that is not pending', [
@@ -103,7 +102,10 @@ class PaymentSettlement
                         'user_promoter_id' => $row->user_promoter_id,
                         'request_status'   => $promoter?->status,
                     ]);
+                } elseif ($due !== null && $paid + 0.009 >= $due) {
+                    $this->pins->generate($promoter);
                 }
+                // else: a part payment — the balance is still open.
             }
 
             return $row;
