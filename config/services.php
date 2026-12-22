@@ -94,6 +94,10 @@ return [
         // Where to send the browser if a return cannot be verified.
         'test_return_fallback' => env('OMNIWARE_TEST_RETURN_FALLBACK', 'https://dev.starupworld.com'),
         'timeout'           => (int) env('OMNIWARE_TIMEOUT', 20),
+        // Smallest online part payment, in rupees. TEMPORARILY 1 while we
+        // test on LIVE; set OMNIWARE_MIN_PART=100 (or change this default)
+        // once testing is done.
+        'min_part'          => (float) env('OMNIWARE_MIN_PART', 1),
     ],
 
 ];

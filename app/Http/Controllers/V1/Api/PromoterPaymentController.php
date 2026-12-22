@@ -43,10 +43,14 @@ class PromoterPaymentController extends Controller
     private const OFFLINE_MODES = ['CASH', 'UPI', 'BANK', 'CHEQUE'];
 
     /**
-     * Smallest online part, in rupees. A balance below this is paid in one
-     * go (so a ₹2 test pack still works; the gateway's own minimum is ₹2).
+     * Smallest online part, in rupees (config services.omniware.min_part,
+     * env OMNIWARE_MIN_PART — temporarily 1 for testing, 100 for go-live).
+     * A balance below it is paid in one go.
      */
-    public const MIN_PART_AMOUNT = 100;
+    private function minPart(): float
+    {
+        return max(1.0, (float) config('services.omniware.min_part', 100));
+    }
 
     public function __construct(
         private OmniwareGateway $gateway,
@@ -121,7 +125,7 @@ class PromoterPaymentController extends Controller
             'amount_due'       => $due,
             'paid_amount'      => $paidAmount,
             'balance'          => $balance,
-            'min_part'         => (float) min(self::MIN_PART_AMOUNT, $balance),
+            'min_part'         => min($this->minPart(), $balance),
             'in_flight'        => $this->pins->inFlightAmount((int) $promoter->id),
             'parts'            => $parts->map(fn ($p) => $this->settlement->present($p))->values(),
             // Once an online part is paid the rest must be online too.
@@ -130,6 +134,9 @@ class PromoterPaymentController extends Controller
             'refund'           => $refunded ? $this->settlement->present($refunded) : null,
             // ONLINE (default) or CASH — how the promoter chose to pay.
             'payment_choice'   => $promoter->payment_choice ?: UserPromoter::PAYMENT_CHOICE_ONLINE,
+            // When the cash request was submitted (CASH only).
+            'cash_requested_at' => $promoter->payment_choice === UserPromoter::PAYMENT_CHOICE_CASH
+                ? $promoter->payment_choice_at : null,
             'cash'             => $this->cashInfo(),
             'last_attempt'     => $last ? $this->settlement->present($last) : null,
             'payer'            => $this->payerDefaults($user),
@@ -214,7 +221,7 @@ class PromoterPaymentController extends Controller
         if ($amount - $open > 0.009) {
             return $this->fail('You can pay at most Rs. ' . number_format($open, 2) . ' (the balance' . ($inFlight > 0 ? ' not already in progress' : '') . ').');
         }
-        $minPart = min((float) self::MIN_PART_AMOUNT, $open);
+        $minPart = min($this->minPart(), $open);
         if ($amount + 0.009 < $minPart) {
             return $this->fail('The smallest part you can pay is Rs. ' . number_format($minPart, 2) . '.');
         }
@@ -521,8 +528,8 @@ class PromoterPaymentController extends Controller
         return $this->ok([
             'payment_choice' => $method,
         ], $method === UserPromoter::PAYMENT_CHOICE_CASH
-            ? 'Cash payment selected. Pay the full amount at our office.'
-            : 'Online payment selected.');
+            ? 'Cash payment request submitted. Pay the full amount at our office; our team will confirm it.'
+            : 'Switched to online payment.');
     }
 
     /** Where and how to pay in cash — the company's contact details. */
