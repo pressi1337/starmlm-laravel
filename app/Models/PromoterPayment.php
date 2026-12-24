@@ -68,6 +68,9 @@ class PromoterPayment extends Model
         'refund_reference',
         'refund_note',
         'refunded_by',
+        'gateway_refund_id',
+        'refund_status',
+        'refund_checked_at',
         'is_active',
         'is_deleted',
         'created_by',
@@ -81,6 +84,7 @@ class PromoterPayment extends Model
         'url_expires_at'   => 'datetime',
         'paid_at'          => 'datetime',
         'refunded_at'      => 'datetime',
+        'refund_checked_at' => 'datetime',
     ];
 
     // The raw gateway payload can carry masked card data — keep it off the wire.

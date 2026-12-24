@@ -332,6 +332,8 @@ class UserPromoterController extends Controller
                     'refund_mode'      => $paid->refund_mode,
                     'refund_reference' => $paid->refund_reference,
                     'refund_note'      => $paid->refund_note,
+                    'gateway_refund_id' => $paid->gateway_refund_id,
+                    'refund_status'     => $paid->refund_status,
                 ] : null;
 
                 return $user_promoter;

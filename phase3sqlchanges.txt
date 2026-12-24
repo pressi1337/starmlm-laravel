@@ -2708,3 +2708,30 @@ ALTER TABLE `user_promoters`
 
 -- ----- Rollback -----
 -- ALTER TABLE `user_promoters` DROP COLUMN `payable_amount`;
+
+-- =====================================================================
+-- 2026-12-24 — Refunds through the Omniware Refund API
+-- Equivalent of migration 2026_12_24_000001_add_gateway_refund_to_promoter_payments.
+-- The admin's Refund button now calls Omniware /v2/refundrequest itself (no
+-- more refunding in the dashboard and typing the reference). We keep
+-- Omniware's refund_id and its refund status ("initiated" until checked with
+-- /v2/refundstatus, then e.g. "Customer Refunded"). NULL refund_status =
+-- recorded by hand (cash, or refunded in the dashboard and recorded).
+-- =====================================================================
+ALTER TABLE `promoter_payments`
+    ADD COLUMN `gateway_refund_id` VARCHAR(30) NULL DEFAULT NULL AFTER `refund_note`,
+    ADD COLUMN `refund_status` VARCHAR(40) NULL DEFAULT NULL AFTER `gateway_refund_id`,
+    ADD COLUMN `refund_checked_at` DATETIME NULL DEFAULT NULL AFTER `refund_status`;
+
+-- If this server ALSO runs `php artisan migrate`, record the migration as done:
+-- INSERT INTO `migrations` (`migration`, `batch`)
+-- SELECT '2026_12_24_000001_add_gateway_refund_to_promoter_payments', IFNULL(MAX(`batch`),0)+1 FROM `migrations`;
+
+-- Gateway refunds still waiting for the bank:
+-- SELECT `order_id`, `amount`, `gateway_refund_id`, `refund_status`, `refunded_at`
+-- FROM `promoter_payments`
+-- WHERE `status` = 4 AND `gateway_refund_id` IS NOT NULL
+--   AND (`refund_status` IS NULL OR `refund_status` NOT LIKE '%Refunded%');
+
+-- ----- Rollback -----
+-- ALTER TABLE `promoter_payments` DROP COLUMN `refund_checked_at`, DROP COLUMN `refund_status`, DROP COLUMN `gateway_refund_id`;

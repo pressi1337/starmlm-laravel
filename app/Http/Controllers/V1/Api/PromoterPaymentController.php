@@ -599,9 +599,9 @@ class PromoterPaymentController extends Controller
      * pin is activated. Full amount, in the same mode it was paid; the pin is
      * voided and the promoter returns to their previous level.
      *
-     * Online payments: refund them in the Omniware merchant dashboard first
-     * (the money goes back to the card/UPI/bank it came from), then record it
-     * here with that refund's reference.
+     * Online payments are refunded through the Omniware Refund API (back to
+     * the card/UPI/bank they came from). With manual=true a refund already
+     * made in the Omniware dashboard is recorded instead.
      */
     public function refund(Request $request)
     {
@@ -609,6 +609,10 @@ class PromoterPaymentController extends Controller
             'user_promoter_id' => 'required|integer',
             // Set = refund only this one online part; omitted = the whole pack.
             'order_id'         => 'nullable|string|max:30',
+            // true = the refund was already made in the Omniware dashboard;
+            // just record it (needs its reference). Otherwise online
+            // payments are refunded through the Omniware Refund API.
+            'manual'           => 'nullable|boolean',
             'reference'        => 'nullable|string|max:64',
             'note'             => 'nullable|string|max:255',
         ]);
@@ -623,9 +627,10 @@ class PromoterPaymentController extends Controller
 
         $adminId = Auth::id();
         $onePart = $request->filled('order_id');
+        $manual = $request->boolean('manual');
         $result = $onePart
-            ? $this->pins->refundPart($promoter, (string) $request->order_id, $request->reference, $request->note, $adminId)
-            : $this->pins->refund($promoter, $request->reference, $request->note, $adminId);
+            ? $this->pins->refundPart($promoter, (string) $request->order_id, $request->reference, $request->note, $adminId, $manual)
+            : $this->pins->refund($promoter, $request->reference, $request->note, $adminId, $manual);
         if (is_string($result)) {
             return $this->fail($result);
         }
@@ -643,6 +648,33 @@ class PromoterPaymentController extends Controller
         ], $onePart
             ? 'Refund of this part recorded.'
             : 'Refund recorded. The pin has been cancelled.');
+    }
+
+    /**
+     * POST promoter-payment/refund-status (admin) — ask Omniware how a
+     * gateway refund is going ("Customer Refunded" once the money is back)
+     * and store it.
+     */
+    public function refundStatus(Request $request)
+    {
+        $validator = Validator::make($request->all(), [
+            'order_id' => 'required|string|max:30',
+        ]);
+        if ($validator->fails()) {
+            return response()->json(['errors' => $validator->errors()], 422);
+        }
+
+        $payment = PromoterPayment::where('order_id', $request->order_id)->where('is_deleted', 0)->first();
+        if (!$payment) {
+            return $this->fail('Payment not found.', 404);
+        }
+
+        $result = $this->pins->refreshRefundStatus($payment);
+        if (is_string($result)) {
+            return $this->fail($result);
+        }
+
+        return $this->ok(['payment' => $this->settlement->present($result)], 'Refund status: ' . ($result->refund_status ?: 'not reported yet'));
     }
 
     // ---------------------------------------------------------------------

@@ -128,6 +128,71 @@ class OmniwareGateway
         return array_values(array_filter((array) ($json['data'] ?? []), 'is_array'));
     }
 
+    /**
+     * Refund Request API (guide §7.1): refund all or part of a successful
+     * transaction back to the card / UPI / bank it came from.
+     *
+     * $merchantRefundId must be unique per refund; resending the same one
+     * returns the earlier refund instead of creating a second, so a retry
+     * after a timeout is safe.
+     *
+     * @return array{refund_id:?string, refund_reference_no:?string, merchant_refund_id:?string}
+     * @throws RuntimeException with the gateway's message when it refuses.
+     */
+    public function refund(string $transactionId, float $amount, string $merchantRefundId, string $description): array
+    {
+        $this->assertConfigured();
+
+        $params = [
+            'api_key'            => $this->apiKey,
+            'transaction_id'     => $transactionId,
+            'merchant_refund_id' => $merchantRefundId,
+            'amount'             => number_format($amount, 2, '.', ''),
+            'description'        => mb_substr($description, 0, 500),
+        ];
+        $params['hash'] = $this->hash($params);
+
+        $json = $this->post('/v2/refundrequest', $params);
+
+        $data = $json['data'] ?? null;
+        if (!is_array($data) || isset($json['error'])) {
+            throw new RuntimeException($this->errorMessage($json, 'The gateway did not accept the refund.'));
+        }
+
+        return [
+            'refund_id'           => isset($data['refund_id']) ? (string) $data['refund_id'] : null,
+            'refund_reference_no' => isset($data['refund_reference_no']) && $data['refund_reference_no'] !== ''
+                ? (string) $data['refund_reference_no'] : null,
+            'merchant_refund_id'  => isset($data['merchant_refund_id']) ? (string) $data['merchant_refund_id'] : null,
+        ];
+    }
+
+    /**
+     * Refund Status API (guide §7.2): every refund on one transaction.
+     *
+     * @return array<int, array> the refund_details rows (refund_id,
+     *         refund_reference_no, merchant_refund_id, refund_amount,
+     *         refund_status, date); empty when there are none.
+     */
+    public function refundStatus(string $transactionId): array
+    {
+        $this->assertConfigured();
+
+        $params = ['api_key' => $this->apiKey, 'transaction_id' => $transactionId];
+        $params['hash'] = $this->hash($params);
+
+        $json = $this->post('/v2/refundstatus', $params);
+
+        if (isset($json['error'])) {
+            if ((int) ($json['error']['code'] ?? 0) === 1050) {
+                return [];
+            }
+            throw new RuntimeException($this->errorMessage($json, 'Refund status lookup failed.'));
+        }
+
+        return array_values(array_filter((array) ($json['data']['refund_details'] ?? []), 'is_array'));
+    }
+
     private function post(string $path, array $params): array
     {
         $response = Http::asForm()

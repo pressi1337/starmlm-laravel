@@ -200,6 +200,11 @@ class PaymentSettlement
             'refund_mode'      => $p->refund_mode,
             'refund_reference' => $p->refund_reference,
             'refund_note'      => $p->refund_note,
+            // Gateway refunds: Omniware's refund id and its status text
+            // ('initiated' until checked, then e.g. "Customer Refunded").
+            'gateway_refund_id' => $p->gateway_refund_id,
+            'refund_status'     => $p->refund_status,
+            'refund_checked_at' => $p->refund_checked_at,
             'created_at'       => $p->created_at,
         ];
     }

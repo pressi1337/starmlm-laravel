@@ -125,6 +125,8 @@ Route::middleware('jwt')->prefix('v1')->group(function () {
         // Refund a paid request before its pin is activated (full amount,
         // same mode it was paid); voids the pin.
         Route::post('promoter-payment/refund', [PromoterPaymentController::class, 'refund']);
+        // Ask Omniware how a gateway refund is going.
+        Route::post('promoter-payment/refund-status', [PromoterPaymentController::class, 'refundStatus']);
         // Payments history — every product pack payment, all promoters.
         Route::get('promoter-payments', [AdminPromoterPaymentController::class, 'index']);
         Route::get('promoter-payments/export/excel', [AdminPromoterPaymentController::class, 'export']);

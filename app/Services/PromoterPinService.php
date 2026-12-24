@@ -7,6 +7,8 @@ use App\Models\PromoterPayment;
 use App\Models\User;
 use App\Models\UserPromoter;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+use Throwable;
 
 /**
  * Issues the activation pin for a promoter request, and answers "has this
@@ -55,24 +57,36 @@ class PromoterPinService
         });
     }
 
+    public function __construct(private OmniwareGateway $gateway)
+    {
+    }
+
     /**
      * Refund a paid request — allowed only BEFORE the pin is activated.
      *
-     * Always the full amount, in the same mode it was paid: an online payment
-     * goes back through the gateway (the admin refunds it in the Omniware
-     * dashboard and enters that refund's reference here); cash goes back as
-     * cash, a bank transfer as a bank transfer.
+     * Always everything paid, in the same mode it was paid:
+     *   - online: refunded through the Omniware Refund API, one request per
+     *     paid payment (a pack paid in parts has several), straight back to
+     *     the card / UPI / bank it came from. $manual = true instead records
+     *     a refund already made in the Omniware dashboard (needs its reference)
+     *     — the fallback while the API is unavailable.
+     *   - cash goes back as cash, a bank transfer as a bank transfer
+     *     (recorded here; reference needed except for cash).
      *
-     * The request is closed and its pin voided, and the promoter returns to
-     * the level they held before this upgrade (or none).
+     * When every payment is refunded the request is closed, its pin voided
+     * and the promoter returns to the level held before this upgrade. If the
+     * gateway refuses some parts, the ones it accepted stay refunded and the
+     * pack stays open: pressing Refund again retries just the rest (safe —
+     * each refund has a fixed merchant_refund_id).
      *
      * @return PromoterPayment|string The refunded payment, or why it was refused.
      */
-    public function refund(UserPromoter $promoter, ?string $reference, ?string $note, ?int $actorId): PromoterPayment|string
+    public function refund(UserPromoter $promoter, ?string $reference, ?string $note, ?int $actorId, bool $manual = false): PromoterPayment|string
     {
-        return DB::transaction(function () use ($promoter, $reference, $note, $actorId) {
-            // Lock the request first: activatePin claims it with a conditional
-            // update, so a refund and an activation can never both succeed.
+        // The row lock is held across the gateway calls on purpose: an
+        // activation waits for it and then finds the pack closed, so money
+        // can never go back for a pin that gets activated meanwhile.
+        return DB::transaction(function () use ($promoter, $reference, $note, $actorId, $manual) {
             $row = UserPromoter::whereKey($promoter->id)->lockForUpdate()->first();
             if (!$row || $row->is_deleted) {
                 return 'Pin request not found.';
@@ -86,69 +100,156 @@ class PromoterPinService
                 return 'This request is closed.';
             }
 
-            $payment = PromoterPayment::where('user_promoter_id', $row->id)
+            $payments = PromoterPayment::where('user_promoter_id', $row->id)
                 ->where('status', PromoterPayment::STATUS_SUCCESS)
                 ->where('is_deleted', 0)
-                ->orderByDesc('id')
+                ->orderBy('id')
                 ->lockForUpdate()
-                ->first();
-            if (!$payment) {
+                ->get();
+            if ($payments->isEmpty()) {
                 return 'There is no payment on this request to refund.';
             }
 
-            $online = $payment->settled_via !== 'offline';
-            $mode = $online ? PromoterPayment::REFUND_MODE_GATEWAY : (string) $payment->payment_mode;
+            $online = $payments->first()->settled_via !== 'offline';
             $reference = trim((string) $reference);
-            if ($reference === '' && $mode !== 'CASH') {
-                return $online
-                    ? 'Enter the refund reference from the Omniware dashboard.'
-                    : 'Enter the refund reference (UTR / transaction / cheque number).';
+
+            if ($online && !$manual) {
+                $failed = [];
+                foreach ($payments as $p) {
+                    $error = $this->refundThroughGateway($p, $note, $actorId);
+                    if ($error !== null) {
+                        $failed[] = $p->order_id . ': ' . $error;
+                    }
+                }
+                if ($failed) {
+                    $done = $payments->count() - count($failed);
+                    return ($done > 0
+                        ? "Omniware refunded {$done} of {$payments->count()} payments. Press Refund again to retry the rest. "
+                        : 'Omniware did not accept the refund. ')
+                        . implode(' ', $failed);
+                }
+            } else {
+                $mode = $online ? PromoterPayment::REFUND_MODE_GATEWAY : (string) $payments->first()->payment_mode;
+                if ($reference === '' && $mode !== 'CASH') {
+                    return $online
+                        ? 'Enter the refund reference from the Omniware dashboard.'
+                        : 'Enter the refund reference (UTR / transaction / cheque number).';
+                }
+                foreach ($payments as $p) {
+                    $this->markRefunded($p, $online ? PromoterPayment::REFUND_MODE_GATEWAY : (string) $p->payment_mode,
+                        $reference, $note, $actorId);
+                }
             }
 
-            // A request paid online in parts carries several successes;
-            // refunding the request returns every one of them.
-            PromoterPayment::where('user_promoter_id', $row->id)
-                ->where('status', PromoterPayment::STATUS_SUCCESS)
-                ->where('is_deleted', 0)
-                ->get()
-                ->each(function (PromoterPayment $p) use ($reference, $note, $actorId) {
-                    $p->fill([
-                        'status'           => PromoterPayment::STATUS_REFUNDED,
-                        'refunded_at'      => now(),
-                        'refund_mode'      => $p->settled_via !== 'offline'
-                            ? PromoterPayment::REFUND_MODE_GATEWAY
-                            : (string) $p->payment_mode,
-                        'refund_reference' => $reference !== '' ? mb_substr($reference, 0, 64) : null,
-                        'refund_note'      => $note !== null && $note !== '' ? mb_substr($note, 0, 255) : null,
-                        'refunded_by'      => $actorId,
-                        'updated_by'       => $actorId,
-                    ])->save();
-                });
+            $this->closeAndRestoreLevel($row, $actorId);
 
-            // Void the request and its pin.
-            $row->status = UserPromoter::PROMOTER_STATUS_CLOSED;
-            $row->pin = null;
-            $row->updated_by = $actorId;
-            $row->save();
-
-            // Back to the level held before this upgrade — the newest
-            // activated cycle — or to no level at all.
-            $user = User::find($row->user_id);
-            if ($user) {
-                $previous = UserPromoter::where('user_id', $user->id)
-                    ->where('id', '!=', $row->id)
-                    ->where('status', UserPromoter::PIN_STATUS_ACTIVATED)
-                    ->where('is_deleted', 0)
-                    ->orderByDesc('activated_at')
-                    ->orderByDesc('id')
-                    ->first();
-                $user->current_promoter_level = $previous ? $previous->level : null;
-                $user->promoter_status = $previous ? User::PROMOTER_STATUS_ACTIVATED : null;
-                $user->save();
-            }
-
-            return $payment->fresh();
+            return $payments->last()->fresh();
         });
+    }
+
+    /**
+     * Send one paid online payment's full amount back through the Omniware
+     * Refund API and mark it refunded. Null on success, else the reason.
+     */
+    private function refundThroughGateway(PromoterPayment $p, ?string $note, ?int $actorId): ?string
+    {
+        if (!$this->gateway->isConfigured()) {
+            return 'Online payment is not configured on this server.';
+        }
+        if (!$p->transaction_id) {
+            return 'No gateway transaction ID — refund it in the Omniware dashboard and record it.';
+        }
+
+        try {
+            $res = $this->gateway->refund(
+                (string) $p->transaction_id,
+                (float) $p->amount,
+                $p->order_id . 'R',
+                'Product pack refund' . ($note ? ' - ' . $note : '')
+            );
+        } catch (Throwable $e) {
+            Log::warning('Omniware refund refused', ['order_id' => $p->order_id, 'error' => $e->getMessage()]);
+            return $e->getMessage();
+        }
+
+        $this->markRefunded($p, PromoterPayment::REFUND_MODE_GATEWAY, (string) ($res['refund_reference_no'] ?? ''), $note, $actorId);
+        $p->forceFill([
+            'gateway_refund_id' => $res['refund_id'],
+            'refund_status'     => 'initiated',
+        ])->save();
+
+        return null;
+    }
+
+    private function markRefunded(PromoterPayment $p, string $mode, string $reference, ?string $note, ?int $actorId): void
+    {
+        $p->fill([
+            'status'           => PromoterPayment::STATUS_REFUNDED,
+            'refunded_at'      => now(),
+            'refund_mode'      => $mode,
+            'refund_reference' => $reference !== '' ? mb_substr($reference, 0, 64) : null,
+            'refund_note'      => $note !== null && $note !== '' ? mb_substr($note, 0, 255) : null,
+            'refunded_by'      => $actorId,
+            'updated_by'       => $actorId,
+        ])->save();
+    }
+
+    /** Void the request and its pin; back to the level held before it. */
+    private function closeAndRestoreLevel(UserPromoter $row, ?int $actorId): void
+    {
+        $row->status = UserPromoter::PROMOTER_STATUS_CLOSED;
+        $row->pin = null;
+        $row->updated_by = $actorId;
+        $row->save();
+
+        // The newest activated cycle, or no level at all.
+        $user = User::find($row->user_id);
+        if ($user) {
+            $previous = UserPromoter::where('user_id', $user->id)
+                ->where('id', '!=', $row->id)
+                ->where('status', UserPromoter::PIN_STATUS_ACTIVATED)
+                ->where('is_deleted', 0)
+                ->orderByDesc('activated_at')
+                ->orderByDesc('id')
+                ->first();
+            $user->current_promoter_level = $previous ? $previous->level : null;
+            $user->promoter_status = $previous ? User::PROMOTER_STATUS_ACTIVATED : null;
+            $user->save();
+        }
+    }
+
+    /**
+     * Ask Omniware how a gateway refund is going and store its status
+     * (e.g. "Customer Refunded") and the bank's reference once it has one.
+     *
+     * @return PromoterPayment|string the updated payment, or why it failed.
+     */
+    public function refreshRefundStatus(PromoterPayment $p): PromoterPayment|string
+    {
+        if (!$p->gateway_refund_id || !$p->transaction_id) {
+            return 'This refund was not made through the gateway.';
+        }
+        try {
+            $rows = $this->gateway->refundStatus((string) $p->transaction_id);
+        } catch (Throwable $e) {
+            return 'Could not check the refund: ' . $e->getMessage();
+        }
+
+        $mine = collect($rows)->first(fn ($r) => (string) ($r['refund_id'] ?? '') === (string) $p->gateway_refund_id
+            || (string) ($r['merchant_refund_id'] ?? '') === $p->order_id . 'R');
+
+        $p->refund_checked_at = now();
+        if ($mine) {
+            if (!empty($mine['refund_status'])) {
+                $p->refund_status = mb_substr((string) $mine['refund_status'], 0, 40);
+            }
+            if (!empty($mine['refund_reference_no'])) {
+                $p->refund_reference = mb_substr((string) $mine['refund_reference_no'], 0, 64);
+            }
+        }
+        $p->save();
+
+        return $p->fresh();
     }
 
     /**
@@ -166,9 +267,9 @@ class PromoterPinService
      *
      * @return PromoterPayment|string The refunded part, or why it was refused.
      */
-    public function refundPart(UserPromoter $promoter, string $orderId, ?string $reference, ?string $note, ?int $actorId): PromoterPayment|string
+    public function refundPart(UserPromoter $promoter, string $orderId, ?string $reference, ?string $note, ?int $actorId, bool $manual = false): PromoterPayment|string
     {
-        return DB::transaction(function () use ($promoter, $orderId, $reference, $note, $actorId) {
+        return DB::transaction(function () use ($promoter, $orderId, $reference, $note, $actorId, $manual) {
             $row = UserPromoter::whereKey($promoter->id)->lockForUpdate()->first();
             if (!$row || $row->is_deleted) {
                 return 'Pin request not found.';
@@ -188,20 +289,19 @@ class PromoterPinService
                 return $why;
             }
 
+            if (!$manual) {
+                $error = $this->refundThroughGateway($part, $note, $actorId);
+                if ($error !== null) {
+                    return 'Omniware did not accept the refund: ' . $error;
+                }
+                return $part->fresh();
+            }
+
             $reference = trim((string) $reference);
             if ($reference === '') {
                 return 'Enter the refund reference from the Omniware dashboard.';
             }
-
-            $part->fill([
-                'status'           => PromoterPayment::STATUS_REFUNDED,
-                'refunded_at'      => now(),
-                'refund_mode'      => PromoterPayment::REFUND_MODE_GATEWAY,
-                'refund_reference' => mb_substr($reference, 0, 64),
-                'refund_note'      => $note !== null && $note !== '' ? mb_substr($note, 0, 255) : null,
-                'refunded_by'      => $actorId,
-                'updated_by'       => $actorId,
-            ])->save();
+            $this->markRefunded($part, PromoterPayment::REFUND_MODE_GATEWAY, $reference, $note, $actorId);
 
             return $part->fresh();
         });
