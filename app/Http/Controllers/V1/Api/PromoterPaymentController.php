@@ -24,7 +24,8 @@ use Throwable;
  *   request upgrade -> terms raised -> terms accepted -> PAY HERE -> pin
  *   issued automatically -> user activates the pin.
  *
- * The amount due is the Product Prices sales price for the level, read on
+ * The amount due is the Product Prices total pack price for the level (not
+ * sales price x boxes; invoices keep billing per box), read on
  * the server and fixed on the request when its first payment starts.
  *
  * ONLINE may be paid in parts (e.g. 5,000 as 2,000 + 1,000 + 2,000): the
@@ -110,8 +111,13 @@ class PromoterPaymentController extends Controller
             ],
             'product' => $price ? [
                 'name'  => $price->product_name,
-                'price' => (float) $price->price,
-                'mrp'   => $price->mrp !== null ? (float) $price->mrp : null,
+                // The pack total the promoter pays, beside the MRP of the same
+                // pack (MRP is per product, so x products in the pack). The
+                // MRP is only shown when it is above what they pay.
+                'price'     => $price->packPrice(),
+                'pack_size' => ProductPrice::packSize($promoter->level),
+                'mrp'       => ($mrp = $price->packMrp()) !== null && $mrp > (float) ($price->packPrice() ?? 0)
+                    ? $mrp : null,
             ] : null,
             // Terms come before payment; the app keeps the Pay button closed
             // until the user has accepted them.
@@ -436,7 +442,7 @@ class PromoterPaymentController extends Controller
         // price by bank/UPI/cheque. Never a part, never a split.
         $planAmount = $this->pins->amountDue($promoter);
         if ($planAmount === null) {
-            return $this->fail('No price is set for this level in Product Prices.');
+            return $this->fail('No total pack price is set for this level in Product Prices.');
         }
         if ($request->filled('amount') && abs((float) $request->amount - $planAmount) > 0.009) {
             return $this->fail('Only the full plan price of Rs. ' . number_format($planAmount, 2) . ' can be recorded. Part payments are not accepted.');

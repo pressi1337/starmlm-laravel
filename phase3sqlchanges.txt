@@ -2735,3 +2735,27 @@ ALTER TABLE `promoter_payments`
 
 -- ----- Rollback -----
 -- ALTER TABLE `promoter_payments` DROP COLUMN `refund_checked_at`, DROP COLUMN `refund_status`, DROP COLUMN `gateway_refund_id`;
+
+
+-- =====================================================================
+-- 2026-12-25 — Total pack price per level (what the promoter pays)
+-- Equivalent of migration 2026_12_25_000001_add_pack_price_to_product_prices.
+-- Promoter plan payments (online and cash) now charge this admin-entered
+-- total instead of the sales price, so the amount is exact with no rounding
+-- drift. Invoices are unchanged: they still bill price (per box) x quantity.
+-- NULL = not set: payments for that level are refused until the admin sets it.
+-- Requests that already took a payment keep their locked user_promoters.payable_amount.
+-- =====================================================================
+ALTER TABLE `product_prices`
+    ADD COLUMN `pack_price` DECIMAL(12,2) NULL DEFAULT NULL AFTER `mrp`;
+
+-- If this server ALSO runs `php artisan migrate`, record the migration as done:
+-- INSERT INTO `migrations` (`migration`, `batch`)
+-- SELECT '2026_12_25_000001_add_pack_price_to_product_prices', IFNULL(MAX(`batch`),0)+1 FROM `migrations`;
+
+-- Levels with no pack price yet (payments blocked for these):
+-- SELECT `level`, `product_name`, `price`, `pack_price` FROM `product_prices`
+-- WHERE `is_deleted` = 0 AND `is_active` = 1 AND (`pack_price` IS NULL OR `pack_price` <= 0);
+
+-- ----- Rollback -----
+-- ALTER TABLE `product_prices` DROP COLUMN `pack_price`;

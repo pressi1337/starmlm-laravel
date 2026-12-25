@@ -285,7 +285,7 @@ class UserPromoterController extends Controller
                 $refunds = $rows->where('status', PromoterPayment::STATUS_REFUNDED);
                 $due = $user_promoter->payable_amount !== null
                     ? (float) $user_promoter->payable_amount
-                    : ($price ? (float) $price->price : null);
+                    : $price?->packPrice();
                 $paidAmount = round((float) $successes->sum('amount'), 2);
                 $balance = $due === null ? null : max(0.0, round($due - $paidAmount, 2));
                 // "Refunded" = the whole pack was refunded and closed. A part

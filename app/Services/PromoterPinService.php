@@ -352,8 +352,9 @@ class PromoterPinService
         if ($promoter->payable_amount !== null && (float) $promoter->payable_amount > 0) {
             return round((float) $promoter->payable_amount, 2);
         }
-        $price = ProductPrice::forLevel($promoter->level);
-        return $price && (float) $price->price > 0 ? round((float) $price->price, 2) : null;
+        // The admin's total pack price, never sales price x boxes: invoices
+        // bill per box, but the promoter pays one exact, rounded figure.
+        return ProductPrice::forLevel($promoter->level)?->packPrice();
     }
 
     /** Fix the target amount on the request when its first payment starts. */

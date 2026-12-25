@@ -34,9 +34,13 @@ class ProductPriceController extends Controller
             $rows[] = [
                 'level'        => $level,
                 'level_label'  => ProductPrice::levelLabel($level),
+                // Products in this level's pack, so the admin can check the
+                // pack price against sales price / MRP x products.
+                'pack_size'    => ProductPrice::packSize($level),
                 'product_name' => $row->product_name ?? (ProductPrice::DEFAULT_NAMES[$level] ?? ''),
                 'price'        => $row ? (float) $row->price : null,
                 'mrp'          => $row ? (float) $row->mrp : null,
+                'pack_price'   => $row && $row->pack_price !== null ? (float) $row->pack_price : null,
                 'is_active'    => $row ? (int) $row->is_active : 1,
                 'configured'   => (bool) $row,
             ];
@@ -56,6 +60,7 @@ class ProductPriceController extends Controller
             'product_name' => 'required|string|max:120',
             'price'        => 'required|numeric|min:0',
             'mrp'          => 'required|numeric|min:0',
+            'pack_price'   => 'nullable|numeric|min:0',
             'is_active'    => 'nullable|boolean',
         ], [
             'level.in'             => 'Unknown promoter level',
@@ -81,6 +86,12 @@ class ProductPriceController extends Controller
             $record->product_name = trim((string) $request->input('product_name'));
             $record->price = round((float) $request->input('price'), 2);
             $record->mrp = round((float) $request->input('mrp'), 2);
+            // What the promoter pays for the pack. Blank = not set (payments
+            // for this level are refused until it is).
+            $pack = $request->input('pack_price');
+            $record->pack_price = $pack === null || $pack === '' || (float) $pack <= 0
+                ? null
+                : round((float) $pack, 2);
             $record->is_active = $request->has('is_active')
                 ? (int) (bool) $request->input('is_active')
                 : 1;
