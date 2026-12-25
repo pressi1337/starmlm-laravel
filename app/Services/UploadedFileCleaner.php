@@ -42,6 +42,8 @@ class UploadedFileCleaner
         ['company_documents', 'file_path'],
         ['company_personal_documents', 'file_path'],
         ['company_personal_document_files', 'file_path'],
+        // Partner logos are chunked-upload stored_filenames too.
+        ['partners', 'logo'],
     ];
 
     /**

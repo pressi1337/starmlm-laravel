@@ -98,4 +98,16 @@ return [
         'min_part'          => (float) env('OMNIWARE_MIN_PART', 1),
     ],
 
+    /*
+     * Starpoint link hub -> SUW (/api/v1/link/*), contract 07 §2/§4.
+     * keys: key id => shared HMAC secret (>= 32 random bytes, .env only).
+     * window: max |now - X-Link-Timestamp| in seconds.
+     */
+    'link' => [
+        'keys'   => [
+            'hub' => env('LINK_HUB_SECRET'),
+        ],
+        'window' => (int) env('LINK_SIGNATURE_WINDOW', 300),
+    ],
+
 ];

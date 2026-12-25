@@ -17,6 +17,8 @@ return Application::configure(basePath: dirname(__DIR__))
             'jwt' => \App\Http\Middleware\JwtMiddleware::class,
             'userjwt' => \App\Http\Middleware\UserJwtMiddleware::class,
             'subadmin.permission' => \App\Http\Middleware\SubAdminPermission::class,
+            'partnerjwt' => \App\Http\Middleware\PartnerJwtMiddleware::class,
+            'link.signature' => \App\Http\Middleware\VerifyLinkSignature::class,
         ]);
 
         // Cron-less maintenance: a throttled, traffic-driven sweep that applies

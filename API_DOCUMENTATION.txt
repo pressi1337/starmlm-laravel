@@ -1118,3 +1118,355 @@ Error shape is the standard validation envelope:
 Note: the column itself is VARCHAR(255) NULL and carries no CHECK constraint, so
 rows written before this rule existed may still hold bad values. Audit and
 repair queries are in phase3sqlchanges.txt under "users.mobile — audit".
+
+================================================================================
+PARTNERS MODULE (partners, wallets, continuity purchases, Starpoint link)
+================================================================================
+
+Full reference (tables, flows, money rules): ProjectDocument/partners-module.md
+
+MONEY: every amount in a response is a STRING with exactly 2 decimals
+("1499.00"). Amounts sent in must be positive with at most 2 decimals; 0,
+negatives, "1.005" and "1e3" are rejected (422). Commission =
+round_half_up(amount x commission_pct / 100, 2), computed exactly (bcmath).
+
+List endpoints use the standard contract: sort_column, sort_direction,
+page_size (0 = all), page_number, search, search_param (JSON) and return
+{ success, message, data, pageInfo }.
+
+--------------------------------------------------------------------------------
+A. ADMIN — Authentication: admin Bearer token (jwt). Super-admin, or a
+   sub-admin with can_partners = 1 (otherwise 403 {"code":"forbidden"}).
+   Sub-admins: send "can_partners": 0|1 to POST/PUT /api/v1/sub-admins.
+--------------------------------------------------------------------------------
+
+P1. LIST PARTNERS
+   Method: GET
+   URL: /api/v1/partners
+   search: code / name / contact / mobile / username / city
+   search_param: { "mode": "manual|auto", "is_active": 0|1, "city": "", "state": "",
+                   "fromdate": "Y-m-d", "todate": "Y-m-d" }
+   sort_column: id, partner_code, company_name, city, commission_pct, wallet_balance, created_at
+   Row:
+   {
+     "id": 1, "partner_code": "PTR0001", "company_name": "string",
+     "contact_person": "string|null", "mobile": "9876543210", "email": "string|null",
+     "address_line1": "string", "address_line2": "string|null", "city": "string",
+     "state": "string", "pincode": "635802", "gstin": "string|null",
+     "logo": "stored_filename|null", "logo_url": "url|null",
+     "commission_pct": "5.00", "mode": "manual|auto", "link_code": "starpoint|null",
+     "username": "string", "wallet_balance": "925.05", "is_active": 1,
+     "created_at_formatted": "d-m-Y h:i A", "updated_at_formatted": "d-m-Y h:i A"
+   }
+
+P2. CREATE PARTNER
+   Method: POST
+   URL: /api/v1/partners
+   Request Body (JSON):
+   {
+     "company_name": "string (required, max 190)",
+     "contact_person": "string (optional)",
+     "mobile": "string (required, 10 digits, +91/spaces accepted)",
+     "email": "string (optional, email)",
+     "address_line1": "string (required)", "address_line2": "string (optional)",
+     "city": "string (required)", "state": "string (required)",
+     "pincode": "string (required, 6 digits)",
+     "gstin": "string (optional, valid GSTIN)",
+     "logo": "string (optional, stored_filename from POST /api/v1/upload; image)",
+     "commission_pct": "string|number (required, 0-100, max 2 decimals)",
+     "mode": "manual|auto (required)",
+     "link_code": "string (optional, [a-z0-9_-], unique; requires mode=auto; 'starpoint' for Starpoint)",
+     "username": "string (required, 4-100 of A-Z a-z 0-9 . _ -, unique among live partners)",
+     "password": "string (required, min 8)",
+     "is_active": "0|1 (optional, default 1)"
+   }
+   wallet_balance is never accepted; it starts at "0.00".
+   Response (200): { "success": true, "message": "Partner created successfully", "data": {partner row} }
+   Response (422): { "errors": { "field": ["message"] } }
+
+P3. VIEW PARTNER
+   Method: GET
+   URL: /api/v1/partners/{id}
+   Response (200): { "success": true, "data": {partner row + "pending_purchases": 0} }
+
+P4. UPDATE PARTNER
+   Method: PUT
+   URL: /api/v1/partners/{id}
+   Request Body: same as P2 (full record); "password" optional — when given,
+   the partner's current portal session ends.
+   Response (200): { "success": true, "message": "Partner updated successfully", "data": {partner row} }
+
+P5. DELETE PARTNER (soft)
+   Method: DELETE
+   URL: /api/v1/partners/{id}
+   Response (200): { "success": true, "message": "Partner deleted successfully", "status": 200 }
+   Response (422): { "success": false, "code": "wallet_not_empty", "message": "..." }  (deactivate instead)
+   Response (422): { "success": false, "code": "pending_purchases", "message": "..." }
+
+P6. PARTNER STATUS UPDATE
+   Method: PATCH
+   URL: /api/v1/partners/status-update
+   Request Body: { "id": 1, "is_active": 0|1 }   (deactivating ends the partner's session)
+   Response (200): { "message": "Status updated successfully", "status": 200 }
+
+P7. RECHARGE PARTNER WALLET
+   Method: POST
+   URL: /api/v1/partners/recharge
+   Request Body:
+   { "partner_id": 1, "amount": "1000.00", "reference": "UTR / cheque (optional)", "remarks": "optional" }
+   Response (200):
+   { "success": true, "message": "Wallet recharged successfully",
+     "data": { "transaction_id": 10, "amount": "1000.00", "wallet_balance": "1925.05" } }
+   Response (422): { "errors": { "amount": ["Amount must be a positive number with at most 2 decimals ..."] } }
+   Response (404): { "success": false, "code": "not_found", "message": "Partner not found" }
+
+P8. PARTNER TRANSACTIONS (all partners)
+   Method: GET
+   URL: /api/v1/partner-wallet-transactions
+   search: reference / return no. / remarks / partner name or code
+   search_param: { "partner_id": 1, "type": "recharge|commission_debit|commission_reversal|adjustment",
+                   "status": "pending|approved|rejected (or 0|1|2, of the linked purchase)",
+                   "fromdate": "Y-m-d", "todate": "Y-m-d" }
+   Row:
+   {
+     "id": 7, "partner": { "id": 1, "partner_code": "PTR0001", "company_name": "", "city": "", "mode": "", "logo_url": null },
+     "type": "commission_debit", "direction": "debit", "amount": "74.95", "balance_after": "925.05",
+     "purchase": { "id": 3, "purchase_ref": "CP000003", "amount": "1499.00", "status_label": "approved", "source": "app" },
+     "user": { "name": "", "customer_id": "STARUP001", "mobile": "9876543210" },
+     "reference": "CP000003", "external_ref": null, "remarks": "Commission 5.00% on 1499.00",
+     "actor_type": "admin|partner|system", "created_at": "Y-m-d H:i:s", "created_at_formatted": "",
+     "created_by": 1, "created_by_username": "admin"
+   }
+   Extra key: "totals": { "recharged": "0.00", "commission": "0.00", "reversed": "0.00" }
+
+P9. EXPORT PARTNER TRANSACTIONS
+   Method: GET
+   URL: /api/v1/partner-wallet-transactions/export/excel   (same filters as P8)
+   Response: partner-transactions.xlsx
+
+P10. CONTINUITY PURCHASES (all partners)
+   Method: GET
+   URL: /api/v1/admin-continuity-purchases
+   search: purchase ref / order no. / member name, customer id, mobile
+   search_param: { "partner_id": 1, "status": "pending|approved|rejected|0|1|2",
+                   "source": "app|starpoint", "fromdate": "Y-m-d", "todate": "Y-m-d" }  (dates = purchase_date)
+   Row:
+   {
+     "id": 3, "purchase_ref": "CP000003", "partner": {...}, "amount": "1499.00",
+     "purchase_date": "2026-12-24", "status": 1, "status_label": "approved", "source": "app|starpoint",
+     "rejection_reason": null, "remarks": null, "bill_count": 2,
+     "decided_at_formatted": "", "created_at_formatted": "",
+     "external_ref": "SP2627000123|null", "invoice_number": null,
+     "commission_pct": "5.00", "commission_amount": "74.95", "commission_reversed": "14.95",
+     "decided_by": "partner|system",
+     "user": { "name": "", "customer_id": "", "mobile": "", "id": 5, "username": "" }
+   }
+
+P11. EXPORT CONTINUITY PURCHASES
+   Method: GET
+   URL: /api/v1/admin-continuity-purchases/export/excel   (same filters as P10)
+   Response: continuity-purchases.xlsx
+
+P12. VIEW CONTINUITY PURCHASE
+   Method: GET
+   URL: /api/v1/admin-continuity-purchases/{id}
+   Response (200): { "success": true, "data": {row + "meta": {...}, "transactions": [P8 rows]} }
+
+P13. VIEW BILL IMAGE
+   Method: GET
+   URL: /api/v1/admin-continuity-purchases/{id}/bills/{index}   (index 0-based)
+   Response: the image (inline). 404 if missing.
+
+--------------------------------------------------------------------------------
+B. PARTNER PORTAL — separate login; Bearer token from P14 (guard partnerjwt).
+   One session per partner: a new login ends the previous one
+   (401 {"code":"session_expired"}). User/admin tokens are refused (401).
+--------------------------------------------------------------------------------
+
+P14. PARTNER LOGIN
+   Method: POST
+   URL: /api/v1/partner/auth/login   (no auth; 10 per minute)
+   Request Body: { "username": "string", "password": "string" }
+   Response (200): { "success": true, "message": "logged in successfully", "data": { "access_token": "jwt" } }
+   Response (400): { "success": false, "message": "Invalid username or password", "code": "invalid_credentials" }
+
+P15. PARTNER LOGOUT
+   Method: POST
+   URL: /api/v1/partner/logout
+   Response (200): { "success": true, "message": "Logged out successfully" }
+
+P16. PARTNER PROFILE (read-only)
+   Method: GET
+   URL: /api/v1/partner/me
+   Response (200): { "success": true, "data": {partner row without link_code} }
+
+P17. PARTNER CHANGE PASSWORD
+   Method: PATCH
+   URL: /api/v1/partner/changepassword
+   Request Body: { "current_password": "string", "new_password": "string (min 8, different)" }
+   Response (200): { "message": "Password successfully changed.", "status": 200 }
+   Response (400): { "message": "Current password is incorrect", "status": 400 }
+
+P18. LIST OWN PRODUCTS
+   Method: GET
+   URL: /api/v1/partner/products
+   search: name; search_param: { "is_active": 0|1 }; sort_column: id, name, mrp, sale_price, created_at
+   Row:
+   {
+     "id": 1, "partner_id": 1, "name": "Atta", "description": null,
+     "images": ["uploads/partner-products/uuid.jpg"], "image_urls": ["https://host/storage/uploads/partner-products/uuid.jpg"],
+     "mrp": "320.00", "sale_price": "299.00", "uom": "kg", "quantity": "5", "pack_label": "5 kg",
+     "is_active": 1, "created_at_formatted": ""
+   }
+
+P19. CREATE PRODUCT
+   Method: POST
+   URL: /api/v1/partner/products
+   Content-Type: multipart/form-data
+   Fields: name (required), description, mrp (required), sale_price (required, <= mrp),
+           uom (required: kg g l ml pcs pack box dozen bottle jar bag sachet pair set m cm),
+           quantity (required, > 0, max 3 decimals), is_active, images[] (1-8 files, jpg/png/webp, <= 5 MB each)
+   Response (200): { "success": true, "message": "Product created successfully", "data": {product row} }
+
+P20. VIEW / UPDATE / DELETE PRODUCT
+   GET    /api/v1/partner/products/{id}
+   POST   /api/v1/partner/products/{id}   (multipart; all P19 fields + keep_images[] = existing paths to keep,
+                                           images[] = new files; total must stay 1-8)
+   DELETE /api/v1/partner/products/{id}
+   Another partner's id answers 404.
+
+P21. PRODUCT STATUS UPDATE
+   Method: PATCH
+   URL: /api/v1/partner/products/status-update
+   Request Body: { "id": 1, "is_active": 0|1 }
+
+P22. OWN WALLET TRANSACTIONS
+   Method: GET
+   URL: /api/v1/partner/wallet-transactions
+   search_param: { "type": "...", "status": "...", "fromdate": "Y-m-d", "todate": "Y-m-d" }
+   Rows as P8 (without created_by*; member mobile masked "98******10"); extra key "wallet_balance": "925.05".
+
+P23. OWN CONTINUITY PURCHASES
+   Method: GET
+   URL: /api/v1/partner/continuity-purchases
+   search_param: { "status": "...", "source": "app|starpoint", "fromdate": "Y-m-d", "todate": "Y-m-d" }
+   Rows as P10 (member: name, customer_id, masked mobile).
+   GET /api/v1/partner/continuity-purchases/{id}
+   GET /api/v1/partner/continuity-purchases/{id}/bills/{index}
+
+P24. APPROVE PURCHASE
+   Method: PATCH
+   URL: /api/v1/partner/continuity-purchases/approve
+   Request Body: { "id": 3 }
+   Response (200): { "success": true, "message": "Purchase approved; commission 74.95 debited",
+                     "data": {purchase row + "wallet_balance_after": "925.05"} }
+   Response (409): { "success": false, "code": "already_decided", "message": "..." }
+   Response (422): { "success": false, "code": "insufficient_balance",
+                     "message": "Partner wallet balance 50.00 is below commission 74.95" }   (nothing changes)
+
+P25. REJECT PURCHASE
+   Method: PATCH
+   URL: /api/v1/partner/continuity-purchases/reject
+   Request Body: { "id": 3, "reason": "string (required, 3-500)" }
+   Response (200): { "success": true, "message": "Purchase rejected", "data": {purchase row} }
+   Response (409): { "success": false, "code": "already_decided", ... }
+
+--------------------------------------------------------------------------------
+C. MEMBER APP — user Bearer token (userjwt)
+--------------------------------------------------------------------------------
+
+P26. PARTNER PRODUCTS (view only)
+   Method: GET
+   URL: /api/v1/partner-products          and  /api/v1/partner-products/{id}
+   search: product name OR partner name; search_param: { "partner_id": 1 }
+   Only active products of active partners. Rows as P18 + "partner": {id, partner_code, company_name, city, mode, logo_url}.
+
+P27. PARTNERS LIST (for the purchase form)
+   Method: GET
+   URL: /api/v1/partners-list?search=
+   Row: { "id", "partner_code", "company_name", "city", "mode", "logo_url", "address", "can_raise_purchase": true|false }
+   can_raise_purchase is false for auto/link partners (Starpoint): their purchases are recorded automatically.
+
+P28. ADD CONTINUITY PURCHASE
+   Method: POST
+   URL: /api/v1/continuity-purchases   (20 per minute)
+   Content-Type: multipart/form-data
+   Fields: partner_id (required), amount (required), purchase_date (required, Y-m-d, not in the future),
+           bill_images[] (required, 1-5 files, jpg/png/webp, <= 5 MB each), remarks (optional, max 500)
+   Response (200): { "success": true, "message": "Purchase submitted; the store will review it",
+                     "data": { "id", "purchase_ref", "partner", "amount", "purchase_date", "status": 0,
+                               "status_label": "pending", "source": "app", "rejection_reason": null,
+                               "remarks", "bill_count", "decided_at_formatted", "created_at_formatted" } }
+   Response (422): { "errors": { "partner_id" | "amount" | "purchase_date" | "bill_images": ["..."] } }
+
+P29. MY CONTINUITY PURCHASES
+   GET /api/v1/continuity-purchases                    search_param: { "status", "partner_id", "fromdate", "todate" }
+   GET /api/v1/continuity-purchases/{id}
+   GET /api/v1/continuity-purchases/{id}/bills/{index}
+   Only the caller's own purchases; commission figures are never shown to members.
+
+--------------------------------------------------------------------------------
+D. STARPOINT LINK HUB -> SUW (server to server; no JWT)
+   Headers on every call:
+     X-Link-Key: hub
+     X-Link-Timestamp: unix seconds (|now - ts| <= 300)
+     X-Link-Signature: hex HMAC-SHA256(LINK_HUB_SECRET, "{ts}.{METHOD}.{path_with_query}.{raw_body}")
+     Idempotency-Key: event_id (POST only; must equal body event_id)
+   Any signature problem: 401 { "success": false, "code": "bad_signature", "message": "..." }
+   Replay of the same event_id + same body: 200 with the original body.
+   Same event_id + different body: 409 { "success": false, "code": "idempotency_conflict" }
+--------------------------------------------------------------------------------
+
+P30. MEMBER CHECK
+   Method: GET
+   URL: /api/v1/link/members/{mobile}
+   Response (200): { "success": true, "data": { "is_member": true|false } }   (no other data, ever)
+
+P31. STARPOINT PURCHASE
+   Method: POST
+   URL: /api/v1/link/partner-purchases
+   Request Body:
+   { "event_id": "uuid", "event_type": "partner_purchase.created", "source": "starpoint",
+     "order_number": "SP2627000123", "invoice_number": "INV/26-27/000045", "mobile": "9876543210",
+     "customer_name": "Ravi", "bill_amount": "1499.00", "purchased_at": "2026-12-24T18:30:00+05:30",
+     "item_count": 2, "items": [{ "name": "Atta 5 kg", "qty": "1", "amount": "299.00" }] }
+   Response (201): { "success": true, "data": { "outcome": "recorded", "purchase_ref": "CP000123",
+                     "commission_pct": "5.00", "commission_amount": "74.95", "wallet_balance_after": "925.05" } }
+   Response (200): { "success": true, "data": { "outcome": "not_member" } }
+   Response (409): { "success": false, "code": "duplicate", "message": "Order already recorded",
+                     "data": { "outcome": "recorded", "purchase_ref": "CP000123", "commission_amount": "74.95" } }
+   Response (422): { "success": false, "code": "insufficient_balance",
+                     "message": "Partner wallet balance 50.00 is below commission 74.95" }   (retry after recharge)
+   Response (422): { "success": false, "code": "partner_not_found" | "validation", ... }
+
+P32. STARPOINT RETURN (commission reversal)
+   Method: POST
+   URL: /api/v1/link/partner-purchases/reversals
+   Request Body:
+   { "event_id": "uuid", "event_type": "partner_purchase.reversed", "source": "starpoint",
+     "order_number": "SP2627000123", "return_number": "RT2627000009", "mobile": "9876543210",
+     "reversed_amount": "299.00", "reversed_at": "..." }
+   Response (200): { "success": true, "data": { "outcome": "reversed", "purchase_ref": "CP000123",
+                     "commission_reversed": "14.95", "wallet_balance_after": "940.00" } }
+   Reversals of one purchase never add up to more than its commission; once it
+   is fully reversed, further returns answer 200 with "commission_reversed": "0.00".
+   Response (409): { "success": false, "code": "duplicate", "data": { "outcome": "reversed", "purchase_ref", "commission_reversed" } }
+   Response (422): { "success": false, "code": "not_found" | "reversed_amount_exceeds_bill" | "validation", ... }
+
+P33. PARTNER WALLET ADJUSTMENT / WITHDRAWAL (admin, permission partners)
+   Method: POST
+   URL: /api/v1/partners/wallet-adjustment
+   Headers: Authorization: Bearer <admin token>
+   Request Body:
+   { "partner_id": 3, "kind": "adjustment_credit" | "adjustment_debit" | "withdrawal",
+     "amount": "250.00", "reference": "NEFT998877", "remarks": "Exit settlement" }
+   - amount: > 0, at most 2 decimals. remarks (reason): required, min 3.
+   - reference: required when kind = withdrawal (UTR / cheque no.).
+   Response (200): { "success": true, "message": "Wallet adjusted" | "Withdrawal recorded",
+                     "data": { "transaction_id": 41, "type": "adjustment" | "withdrawal", "direction": "credit" | "debit",
+                               "amount": "250.00", "wallet_balance": "775.00" } }
+   Response (422): { "errors": { "remarks": [...], "reference": [...], "amount": [...] } }
+   Response (422): { "success": false, "code": "insufficient_balance",
+                     "message": "Wallet balance 100.00 is below 250.00; nothing was deducted" }
+   Response (404): { "success": false, "code": "not_found" }
+   The row appears in partner-wallet-transactions (filter type=adjustment / withdrawal) and in the partner's own wallet history.

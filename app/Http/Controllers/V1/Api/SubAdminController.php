@@ -41,6 +41,7 @@ class SubAdminController extends Controller
         'can_support_help.boolean'      => 'Support & Help permission must be true/false',
         'can_promotion_settings.boolean' => 'Promotion Settings permission must be true/false',
         'can_withdraw_requests.boolean' => 'Withdraw Request permission must be true/false',
+        'can_partners.boolean'          => 'Partners permission must be true/false',
     ];
 
     /**
@@ -71,13 +72,15 @@ class SubAdminController extends Controller
                 ? (int) (bool) $request->input('can_promotion_settings') : 0,
             'can_withdraw_requests' => $request->has('can_withdraw_requests')
                 ? (int) (bool) $request->input('can_withdraw_requests') : 0,
+            'can_partners'         => $request->has('can_partners')
+                ? (int) (bool) $request->input('can_partners') : 0,
         ];
 
         if ($required && array_sum($perms) === 0) {
             return response()->json([
                 'success' => false,
                 'errors'  => [
-                    'permissions' => 'Grant at least one permission (Daily Videos, Promotion Videos, Promotion Log, Promotion Settings, Product Pack Requests, Product Request / Delivery, Withdraw Request, Support & Help, Suggestions, or Personal Documents).',
+                    'permissions' => 'Grant at least one permission (Daily Videos, Promotion Videos, Promotion Log, Promotion Settings, Product Pack Requests, Product Request / Delivery, Withdraw Request, Partners, Support & Help, Suggestions, or Personal Documents).',
                 ],
             ], 422);
         }
@@ -148,6 +151,7 @@ class SubAdminController extends Controller
                 'can_support_help',
                 'can_promotion_settings',
                 'can_withdraw_requests',
+                'can_partners',
             ])
             ->map(function ($row) {
                 $row->created_at_formatted = $row->created_at ? $row->created_at->format('d-m-Y h:i A') : '-';
@@ -187,6 +191,7 @@ class SubAdminController extends Controller
             'can_support_help'     => 'nullable|boolean',
             'can_promotion_settings' => 'nullable|boolean',
             'can_withdraw_requests' => 'nullable|boolean',
+            'can_partners'         => 'nullable|boolean',
         ], $this->messages);
 
         if ($validator->fails()) {
@@ -221,6 +226,7 @@ class SubAdminController extends Controller
             $user->can_support_help     = $perms['can_support_help'];
             $user->can_promotion_settings = $perms['can_promotion_settings'];
             $user->can_withdraw_requests = $perms['can_withdraw_requests'];
+            $user->can_partners = $perms['can_partners'];
             $user->created_by = $actorId;
             $user->updated_by = $actorId;
             $user->save();
@@ -288,6 +294,7 @@ class SubAdminController extends Controller
             'can_support_help'     => 'nullable|boolean',
             'can_promotion_settings' => 'nullable|boolean',
             'can_withdraw_requests' => 'nullable|boolean',
+            'can_partners'         => 'nullable|boolean',
         ], $this->messages);
 
         if ($validator->fails()) {
@@ -306,7 +313,8 @@ class SubAdminController extends Controller
             || $request->has('can_plan_product')
             || $request->has('can_support_help')
             || $request->has('can_promotion_settings')
-            || $request->has('can_withdraw_requests');
+            || $request->has('can_withdraw_requests')
+            || $request->has('can_partners');
 
         $perms = null;
         if ($permsTouched) {
@@ -347,6 +355,7 @@ class SubAdminController extends Controller
             $user->can_support_help     = $perms['can_support_help'];
             $user->can_promotion_settings = $perms['can_promotion_settings'];
             $user->can_withdraw_requests = $perms['can_withdraw_requests'];
+            $user->can_partners = $perms['can_partners'];
                 // Permissions are embedded in the JWT, so a token issued under
                 // the old perms must be invalidated to avoid staleness.
                 $user->remember_token = null;
@@ -451,6 +460,7 @@ class SubAdminController extends Controller
             'can_support_help'     => (int) ($user->can_support_help ?? 0),
             'can_promotion_settings' => (int) ($user->can_promotion_settings ?? 0),
             'can_withdraw_requests' => (int) ($user->can_withdraw_requests ?? 0),
+            'can_partners'         => (int) ($user->can_partners ?? 0),
             'created_at'           => $user->created_at,
             'updated_at'           => $user->updated_at,
         ];

@@ -2735,3 +2735,244 @@ ALTER TABLE `promoter_payments`
 
 -- ----- Rollback -----
 -- ALTER TABLE `promoter_payments` DROP COLUMN `refund_checked_at`, DROP COLUMN `refund_status`, DROP COLUMN `gateway_refund_id`;
+
+-- =====================================================================
+-- 2026-12-25 - Partners module: sub-admin permission
+-- Equivalent of migration 2026_12_25_000001_add_partners_permission_to_users.
+-- Eleventh sub-admin flag. Grants FULL access to Partners: master, wallet
+-- recharge (moves money), cross-partner ledger, continuity purchases.
+-- Default 0: nobody gains access from this statement alone.
+-- Database: StarUpWorld (MySQL, `star`). NOT the Starpoint Postgres DB.
+-- =====================================================================
+ALTER TABLE `users`
+    ADD COLUMN `can_partners` TINYINT(1) NOT NULL DEFAULT 0 AFTER `can_withdraw_requests`;
+
+-- If this server ALSO runs `php artisan migrate`, record the migration as done:
+-- INSERT INTO `migrations` (`migration`, `batch`)
+-- SELECT '2026_12_25_000001_add_partners_permission_to_users', IFNULL(MAX(`batch`),0)+1 FROM `migrations`;
+
+-- ----- Rollback -----
+-- ALTER TABLE `users` DROP COLUMN `can_partners`;
+
+-- =====================================================================
+-- 2026-12-25 - Partners module: partners
+-- Equivalent of migration 2026_12_25_000002_create_partners_table.
+-- External stores + Starpoint itself (mode 'auto', link_code 'starpoint').
+-- wallet_balance is a prepaid balance: changed ONLY by App\Services\PartnerWallet
+-- inside a transaction holding this row FOR UPDATE, always with a matching
+-- partner_wallet_transactions row. Never UPDATE it by hand.
+-- remember_token = jti of the partner's current portal token (single session).
+-- partner_code = 'PTR' + zero-padded id. link_code is cleared on soft delete.
+-- =====================================================================
+CREATE TABLE `partners` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `partner_code` varchar(20) DEFAULT NULL,
+  `company_name` varchar(190) NOT NULL,
+  `contact_person` varchar(150) DEFAULT NULL,
+  `mobile` varchar(15) DEFAULT NULL,
+  `email` varchar(190) DEFAULT NULL,
+  `address_line1` varchar(255) DEFAULT NULL,
+  `address_line2` varchar(255) DEFAULT NULL,
+  `city` varchar(100) DEFAULT NULL,
+  `state` varchar(100) DEFAULT NULL,
+  `pincode` varchar(10) DEFAULT NULL,
+  `gstin` varchar(15) DEFAULT NULL,
+  `logo` varchar(255) DEFAULT NULL,
+  `commission_pct` decimal(5,2) NOT NULL DEFAULT 0.00,
+  `mode` varchar(10) NOT NULL DEFAULT 'manual',
+  `link_code` varchar(50) DEFAULT NULL,
+  `username` varchar(100) NOT NULL,
+  `password` varchar(255) NOT NULL,
+  `remember_token` varchar(100) DEFAULT NULL,
+  `wallet_balance` decimal(14,2) NOT NULL DEFAULT 0.00,
+  `is_active` tinyint(4) NOT NULL DEFAULT 1,
+  `is_deleted` tinyint(4) NOT NULL DEFAULT 0,
+  `created_by` bigint(20) unsigned DEFAULT NULL,
+  `updated_by` bigint(20) unsigned DEFAULT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `partners_partner_code_unique` (`partner_code`),
+  UNIQUE KEY `partners_link_code_unique` (`link_code`),
+  KEY `partners_username_live_idx` (`username`,`is_deleted`),
+  KEY `partners_live_idx` (`is_deleted`,`is_active`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- If this server ALSO runs `php artisan migrate`, record the migration as done:
+-- INSERT INTO `migrations` (`migration`, `batch`)
+-- SELECT '2026_12_25_000002_create_partners_table', IFNULL(MAX(`batch`),0)+1 FROM `migrations`;
+
+-- Starpoint own partner: preferred is `php artisan db:seed --class=StarpointPartnerSeeder`
+-- (hashes the password for you). Or create it in the admin Partners screen with
+-- mode = auto, link_code = starpoint. Do NOT insert a plain-text password here.
+
+-- ----- Rollback -----
+-- (drop partner_wallet_transactions, continuity_purchases and partner_products first)
+-- DROP TABLE `partners`;
+
+-- =====================================================================
+-- 2026-12-25 - Partners module: partner_products
+-- Equivalent of migration 2026_12_25_000003_create_partner_products_table.
+-- Partner's products, shown view-only in the SUW app. images = JSON array of
+-- public-disk paths (uploads/partner-products/{uuid}.{ext}).
+-- JSON: MySQL 5.7+/8 native; on MariaDB it is LONGTEXT + json_valid CHECK.
+-- =====================================================================
+CREATE TABLE `partner_products` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `partner_id` bigint(20) unsigned NOT NULL,
+  `name` varchar(190) NOT NULL,
+  `description` text DEFAULT NULL,
+  `images` json DEFAULT NULL,
+  `mrp` decimal(12,2) NOT NULL,
+  `sale_price` decimal(12,2) NOT NULL,
+  `uom` varchar(20) NOT NULL,
+  `quantity` decimal(12,3) NOT NULL,
+  `is_active` tinyint(4) NOT NULL DEFAULT 1,
+  `is_deleted` tinyint(4) NOT NULL DEFAULT 0,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `partner_products_partner_live_idx` (`partner_id`,`is_deleted`,`is_active`),
+  CONSTRAINT `partner_products_partner_id_foreign` FOREIGN KEY (`partner_id`) REFERENCES `partners` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- If this server ALSO runs `php artisan migrate`, record the migration as done:
+-- INSERT INTO `migrations` (`migration`, `batch`)
+-- SELECT '2026_12_25_000003_create_partner_products_table', IFNULL(MAX(`batch`),0)+1 FROM `migrations`;
+
+-- ----- Rollback -----
+-- DROP TABLE `partner_products`;
+
+-- =====================================================================
+-- 2026-12-25 - Partners module: continuity_purchases
+-- Equivalent of migration 2026_12_25_000004_create_continuity_purchases_table.
+-- A member's purchase from a partner. status 0 pending / 1 approved / 2 rejected,
+-- decided once. source 'app' (member + bill photos, partner decides) or
+-- 'starpoint' (link hub, recorded approved, decided_by 'system',
+-- external_ref = Starpoint order_number). commission_pct/amount frozen at
+-- approval; commission_reversed <= commission_amount always.
+-- bill_images = JSON array of PRIVATE-disk paths (storage/app/private/continuity-bills).
+-- =====================================================================
+CREATE TABLE `continuity_purchases` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `purchase_ref` varchar(20) DEFAULT NULL,
+  `partner_id` bigint(20) unsigned NOT NULL,
+  `user_id` bigint(20) unsigned NOT NULL,
+  `amount` decimal(14,2) NOT NULL,
+  `purchase_date` date NOT NULL,
+  `bill_images` json DEFAULT NULL,
+  `remarks` varchar(500) DEFAULT NULL,
+  `source` varchar(20) NOT NULL DEFAULT 'app',
+  `external_ref` varchar(50) DEFAULT NULL,
+  `invoice_number` varchar(50) DEFAULT NULL,
+  `meta` json DEFAULT NULL,
+  `status` tinyint(4) NOT NULL DEFAULT 0,
+  `commission_pct` decimal(5,2) DEFAULT NULL,
+  `commission_amount` decimal(14,2) DEFAULT NULL,
+  `commission_reversed` decimal(14,2) NOT NULL DEFAULT 0.00,
+  `decided_by` varchar(20) DEFAULT NULL,
+  `decided_at` datetime DEFAULT NULL,
+  `rejection_reason` varchar(500) DEFAULT NULL,
+  `is_active` tinyint(4) NOT NULL DEFAULT 1,
+  `is_deleted` tinyint(4) NOT NULL DEFAULT 0,
+  `created_by` bigint(20) unsigned DEFAULT NULL,
+  `updated_by` bigint(20) unsigned DEFAULT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `continuity_purchases_partner_ext_unique` (`partner_id`,`external_ref`),
+  UNIQUE KEY `continuity_purchases_purchase_ref_unique` (`purchase_ref`),
+  KEY `continuity_purchases_partner_status_idx` (`partner_id`,`status`,`purchase_date`),
+  KEY `continuity_purchases_user_idx` (`user_id`,`purchase_date`),
+  CONSTRAINT `continuity_purchases_partner_id_foreign` FOREIGN KEY (`partner_id`) REFERENCES `partners` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- If this server ALSO runs `php artisan migrate`, record the migration as done:
+-- INSERT INTO `migrations` (`migration`, `batch`)
+-- SELECT '2026_12_25_000004_create_continuity_purchases_table', IFNULL(MAX(`batch`),0)+1 FROM `migrations`;
+
+-- Purchases waiting for each partner:
+-- SELECT p.`partner_code`, p.`company_name`, COUNT(*) AS pending, SUM(c.`amount`) AS bill_total
+-- FROM `continuity_purchases` c JOIN `partners` p ON p.`id` = c.`partner_id`
+-- WHERE c.`status` = 0 AND c.`is_deleted` = 0 GROUP BY p.`id`;
+
+-- ----- Rollback -----
+-- (drop partner_wallet_transactions first)
+-- DROP TABLE `continuity_purchases`;
+
+-- =====================================================================
+-- 2026-12-25 - Partners module: partner_wallet_transactions
+-- Equivalent of migration 2026_12_25_000005_create_partner_wallet_transactions_table.
+-- IMMUTABLE ledger: insert only, never UPDATE/DELETE (the model throws).
+-- type recharge | commission_debit | commission_reversal | adjustment;
+-- direction credit | debit; amount always > 0; balance_after = wallet right
+-- after this row. external_ref = Starpoint return_number on reversals
+-- (unique per partner -> one credit per return).
+-- =====================================================================
+CREATE TABLE `partner_wallet_transactions` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `partner_id` bigint(20) unsigned NOT NULL,
+  `type` varchar(25) NOT NULL,
+  `direction` varchar(6) NOT NULL,
+  `amount` decimal(14,2) NOT NULL,
+  `balance_after` decimal(14,2) NOT NULL,
+  `continuity_purchase_id` bigint(20) unsigned DEFAULT NULL,
+  `user_id` bigint(20) unsigned DEFAULT NULL,
+  `reference` varchar(100) DEFAULT NULL,
+  `external_ref` varchar(50) DEFAULT NULL,
+  `remarks` varchar(500) DEFAULT NULL,
+  `actor_type` varchar(10) NOT NULL,
+  `created_by` bigint(20) unsigned DEFAULT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `partner_wallet_txn_partner_ext_unique` (`partner_id`,`external_ref`),
+  KEY `partner_wallet_transactions_continuity_purchase_id_foreign` (`continuity_purchase_id`),
+  KEY `partner_wallet_txn_partner_date_idx` (`partner_id`,`created_at`),
+  KEY `partner_wallet_txn_type_date_idx` (`type`,`created_at`),
+  CONSTRAINT `partner_wallet_transactions_continuity_purchase_id_foreign` FOREIGN KEY (`continuity_purchase_id`) REFERENCES `continuity_purchases` (`id`),
+  CONSTRAINT `partner_wallet_transactions_partner_id_foreign` FOREIGN KEY (`partner_id`) REFERENCES `partners` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- If this server ALSO runs `php artisan migrate`, record the migration as done:
+-- INSERT INTO `migrations` (`migration`, `batch`)
+-- SELECT '2026_12_25_000005_create_partner_wallet_transactions_table', IFNULL(MAX(`batch`),0)+1 FROM `migrations`;
+
+-- Reconciliation (must return NO rows): ledger total vs stored wallet.
+-- SELECT p.`id`, p.`partner_code`, p.`wallet_balance`,
+--        COALESCE(SUM(CASE t.`direction` WHEN 'credit' THEN t.`amount` ELSE -t.`amount` END), 0) AS ledger
+-- FROM `partners` p LEFT JOIN `partner_wallet_transactions` t ON t.`partner_id` = p.`id`
+-- GROUP BY p.`id` HAVING ledger <> p.`wallet_balance`;
+
+-- ----- Rollback -----
+-- DROP TABLE `partner_wallet_transactions`;
+
+-- =====================================================================
+-- 2026-12-25 - Partners module: link_events (hub idempotency)
+-- Equivalent of migration 2026_12_25_000006_create_link_events_table.
+-- One row per Idempotency-Key (= event_id) on /api/v1/link/* POSTs, written in
+-- the same transaction as the business change. Same body -> stored response
+-- replayed with 200; different body -> 409 idempotency_conflict.
+-- =====================================================================
+CREATE TABLE `link_events` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `event_id` varchar(64) NOT NULL,
+  `key_id` varchar(20) NOT NULL,
+  `event_type` varchar(50) DEFAULT NULL,
+  `method` varchar(10) NOT NULL,
+  `path` varchar(255) NOT NULL,
+  `body_hash` char(64) NOT NULL,
+  `response_status` smallint(5) unsigned DEFAULT NULL,
+  `response_body` longtext DEFAULT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `link_events_event_id_unique` (`event_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- If this server ALSO runs `php artisan migrate`, record the migration as done:
+-- INSERT INTO `migrations` (`migration`, `batch`)
+-- SELECT '2026_12_25_000006_create_link_events_table', IFNULL(MAX(`batch`),0)+1 FROM `migrations`;
+
+-- ----- Rollback -----
+-- DROP TABLE `link_events`;

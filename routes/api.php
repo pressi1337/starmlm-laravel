@@ -37,6 +37,12 @@ use App\Http\Controllers\V1\Api\SupportHelpController;
 use App\Http\Controllers\V1\Api\PolicyPageController;
 use App\Http\Controllers\V1\Api\SuggestionController;
 use App\Http\Controllers\V1\Api\TermsAndConditionController;
+use App\Http\Controllers\V1\Api\PartnerController;
+use App\Http\Controllers\V1\Api\PartnerLedgerController;
+use App\Http\Controllers\V1\Api\PartnerAuthController;
+use App\Http\Controllers\V1\Api\PartnerPortalController;
+use App\Http\Controllers\V1\Api\PartnerCatalogController;
+use App\Http\Controllers\V1\Api\LinkController;
 
 Route::prefix('v1')->group(function () {
     require __DIR__ . '/auth.php';
@@ -199,6 +205,29 @@ Route::middleware('jwt')->prefix('v1')->group(function () {
     Route::middleware('subadmin.permission:suggestions')->group(function () {
         Route::patch('admin-suggestions/mark-read', [SuggestionController::class, 'markRead']);
         Route::get('admin-suggestions', [SuggestionController::class, 'adminIndex']);
+    });
+
+    // Partners — the partner master, wallet recharges, and the cross-partner
+    // ledger and continuity purchases. Grantable to a sub-admin via
+    // can_partners (full access). NOTE this moves money: a recharge credits a
+    // partner wallet. status-update, recharge and the exports are declared
+    // before the resource; the numeric where() keeps {partner} clear of them
+    // and of the user-side routes.
+    Route::middleware('subadmin.permission:partners')->group(function () {
+        Route::patch('partners/status-update', [PartnerController::class, 'statusUpdate']);
+        Route::post('partners/recharge', [PartnerController::class, 'recharge']);
+        Route::post('partners/wallet-adjustment', [PartnerController::class, 'adjustWallet']);
+        Route::resource('partners', PartnerController::class)
+            ->except(['create', 'edit'])
+            ->where(['partner' => '[0-9]+']);
+
+        Route::get('partner-wallet-transactions/export/excel', [PartnerLedgerController::class, 'transactionsExport']);
+        Route::get('partner-wallet-transactions', [PartnerLedgerController::class, 'transactions']);
+        Route::get('admin-continuity-purchases/export/excel', [PartnerLedgerController::class, 'purchasesExport']);
+        Route::get('admin-continuity-purchases/{id}/bills/{index}', [PartnerLedgerController::class, 'purchaseBill'])
+            ->where(['id' => '[0-9]+', 'index' => '[0-9]+']);
+        Route::get('admin-continuity-purchases/{id}', [PartnerLedgerController::class, 'purchaseShow'])->where('id', '[0-9]+');
+        Route::get('admin-continuity-purchases', [PartnerLedgerController::class, 'purchases']);
     });
 
     // Chunked uploads needed for the video features above. Open to any admin
@@ -419,6 +448,57 @@ Route::middleware('userjwt')->prefix('v1')->group(function () {
         ->only(['index', 'store', 'show', 'update', 'destroy'])
         ->where(['suggestion' => '[0-9]+']);
 
+    // ── Partners (user) ─────────────────────────────────────────────────────
+    // Partner products, view only (nothing is bought in SUW), and the
+    // member's continuity purchases: raise one with bill photos, see own.
+    Route::get('partner-products', [PartnerCatalogController::class, 'products']);
+    Route::get('partner-products/{id}', [PartnerCatalogController::class, 'productShow'])->where('id', '[0-9]+');
+    Route::get('partners-list', [PartnerCatalogController::class, 'partners']);
+    Route::get('continuity-purchases', [PartnerCatalogController::class, 'index']);
+    Route::post('continuity-purchases', [PartnerCatalogController::class, 'store'])->middleware('throttle:20,1');
+    Route::get('continuity-purchases/{id}/bills/{index}', [PartnerCatalogController::class, 'bill'])
+        ->where(['id' => '[0-9]+', 'index' => '[0-9]+']);
+    Route::get('continuity-purchases/{id}', [PartnerCatalogController::class, 'show'])->where('id', '[0-9]+');
+
+});
+
+// Partner portal. Login is public (throttled); everything else needs a
+// partner token (`partnerjwt`: prv = Partner, jti = partners.remember_token).
+// A partner can only change its password, manage its own products, read its
+// own ledger and purchases, and approve / reject its own pending purchases.
+Route::prefix('v1/partner')->group(function () {
+    Route::post('auth/login', [PartnerAuthController::class, 'login'])->middleware('throttle:10,1');
+
+    Route::middleware('partnerjwt')->group(function () {
+        Route::post('logout', [PartnerAuthController::class, 'logout']);
+        Route::get('me', [PartnerAuthController::class, 'me']);
+        Route::patch('changepassword', [PartnerAuthController::class, 'changePassword']);
+
+        Route::patch('products/status-update', [PartnerPortalController::class, 'productStatusUpdate']);
+        Route::get('products', [PartnerPortalController::class, 'productIndex']);
+        Route::post('products', [PartnerPortalController::class, 'productStore']);
+        Route::get('products/{id}', [PartnerPortalController::class, 'productShow'])->where('id', '[0-9]+');
+        // POST, not PUT: the body is multipart (new images).
+        Route::post('products/{id}', [PartnerPortalController::class, 'productUpdate'])->where('id', '[0-9]+');
+        Route::delete('products/{id}', [PartnerPortalController::class, 'productDestroy'])->where('id', '[0-9]+');
+
+        Route::get('wallet-transactions', [PartnerPortalController::class, 'transactions']);
+        Route::patch('continuity-purchases/approve', [PartnerPortalController::class, 'approve']);
+        Route::patch('continuity-purchases/reject', [PartnerPortalController::class, 'reject']);
+        Route::get('continuity-purchases', [PartnerPortalController::class, 'purchases']);
+        Route::get('continuity-purchases/{id}/bills/{index}', [PartnerPortalController::class, 'purchaseBill'])
+            ->where(['id' => '[0-9]+', 'index' => '[0-9]+']);
+        Route::get('continuity-purchases/{id}', [PartnerPortalController::class, 'purchaseShow'])->where('id', '[0-9]+');
+    });
+});
+
+// Starpoint link hub -> SUW (contract 07 §4). No JWT: every call is HMAC
+// signed (link.signature, key id `hub`, LINK_HUB_SECRET) and the POSTs are
+// idempotent on event_id.
+Route::prefix('v1/link')->middleware(['throttle:120,1', 'link.signature'])->group(function () {
+    Route::get('members/{mobile}', [LinkController::class, 'member'])->where('mobile', '[0-9+\\- ]{10,20}');
+    Route::post('partner-purchases', [LinkController::class, 'purchase']);
+    Route::post('partner-purchases/reversals', [LinkController::class, 'reversal']);
 });
 
 //Common route for both admin and user panel (Option 1: auth with multiple guards)

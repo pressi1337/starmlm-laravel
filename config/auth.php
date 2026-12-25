@@ -52,6 +52,13 @@ return [
             'driver' => 'jwt',
             'provider' => 'users',
         ],
+        // Partner portal (App\Models\Partner). Tokens are minted by
+        // PartnerAuthController and checked by PartnerJwtMiddleware, which
+        // also enforces the single-session jti in partners.remember_token.
+        'partnerjwt' => [
+            'driver' => 'jwt',
+            'provider' => 'partners',
+        ],
     ],
 
     /*
@@ -75,6 +82,11 @@ return [
         'users' => [
             'driver' => 'eloquent',
             'model' => env('AUTH_MODEL', App\Models\User::class),
+        ],
+
+        'partners' => [
+            'driver' => 'eloquent',
+            'model' => App\Models\Partner::class,
         ],
 
         // 'users' => [

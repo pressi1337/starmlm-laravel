@@ -55,6 +55,7 @@ class User extends Authenticatable implements JWTSubject
         'can_support_help',
         'can_promotion_settings',
         'can_withdraw_requests',
+        'can_partners',
     ];
 
     // Permission keys map to the boolean columns added for sub-admins.
@@ -69,6 +70,7 @@ class User extends Authenticatable implements JWTSubject
         'support_help'       => 'can_support_help',
         'promotion_settings' => 'can_promotion_settings',
         'withdraw_requests'  => 'can_withdraw_requests',
+        'partners'           => 'can_partners',
     ];
 
     // Promoter daily earning model (single source of truth).
@@ -209,6 +211,7 @@ class User extends Authenticatable implements JWTSubject
             'support_help'       => (int) ($this->can_support_help ?? 0) === 1,
             'promotion_settings' => (int) ($this->can_promotion_settings ?? 0) === 1,
             'withdraw_requests'  => (int) ($this->can_withdraw_requests ?? 0) === 1,
+            'partners'           => (int) ($this->can_partners ?? 0) === 1,
         ];
     }
 
