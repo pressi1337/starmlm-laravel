@@ -5,6 +5,7 @@ use App\Http\Controllers\Auth\JwtAuthController;
 use App\Http\Controllers\V1\Api\PromoterPaymentController;
 use App\Http\Controllers\V1\Api\AdminPromoterPaymentController;
 use App\Http\Controllers\V1\Api\OmniwareWebhookController;
+use App\Http\Controllers\V1\Api\AppVersionController;
 use App\Http\Controllers\V1\Api\DailyVideoController;
 use App\Http\Controllers\V1\Api\YoutubeController;
 use App\Http\Controllers\V1\Api\ScratchSetupController;
@@ -445,4 +446,7 @@ Route::prefix('v1')->middleware('throttle:60,1')->group(function () {
     // callback to set as "Payment Callback URL" in the Omniware dashboard.
     Route::post('payments/omniware/return', [OmniwareWebhookController::class, 'gatewayReturn']);
     Route::post('payments/omniware/callback', [OmniwareWebhookController::class, 'gatewayCallback']);
+
+    // Public: which Android app builds may still be used (forced update).
+    Route::get('app-version', [AppVersionController::class, 'show']);
 });

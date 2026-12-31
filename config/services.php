@@ -104,4 +104,15 @@ return [
         'payment_options'   => env('OMNIWARE_PAYMENT_OPTIONS', 'cc,upi'),
     ],
 
+    // Android app (installed from our website, not Play). The PWA blocks any
+    // app build below min_version_code with an "Update required" page.
+    // Raise APP_MIN_VERSION_CODE only AFTER the new APK is live at
+    // download_url. 0 = no forced update.
+    'android_app' => [
+        'min_version_code'    => (int) env('APP_MIN_VERSION_CODE', 0),
+        'latest_version_code' => (int) env('APP_LATEST_VERSION_CODE', 0),
+        'latest_version_name' => env('APP_LATEST_VERSION_NAME', ''),
+        'download_url'        => env('APP_DOWNLOAD_URL', 'https://starupworld.com/app.apk'),
+    ],
+
 ];
