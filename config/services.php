@@ -112,7 +112,11 @@ return [
         'min_version_code'    => (int) env('APP_MIN_VERSION_CODE', 0),
         'latest_version_code' => (int) env('APP_LATEST_VERSION_CODE', 0),
         'latest_version_name' => env('APP_LATEST_VERSION_NAME', ''),
-        'download_url'        => env('APP_DOWNLOAD_URL', 'https://starupworld.com/app.apk'),
+        // Defaults to the versioned file on the website,
+        // https://starupworld.com/starupworld_<latest_version_name>.apk, so a
+        // release only needs APP_LATEST_VERSION_NAME changed.
+        'download_url'        => env('APP_DOWNLOAD_URL')
+            ?: 'https://starupworld.com/starupworld_' . (env('APP_LATEST_VERSION_NAME') ?: '1.3') . '.apk',
     ],
 
 ];

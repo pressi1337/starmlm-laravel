@@ -16,6 +16,7 @@ use App\Http\Controllers\V1\Api\PromotionQuizLogController;
 use App\Http\Controllers\V1\Api\OfferController;
 use App\Http\Controllers\V1\Api\CompanyDocumentController;
 use App\Http\Controllers\V1\Api\MenuSettingController;
+use App\Http\Controllers\V1\Api\AnnouncementController;
 use App\Http\Controllers\V1\Api\CompanyPersonalDocumentController;
 use App\Http\Controllers\V1\Api\LoginLogController;
 use App\Http\Controllers\V1\Api\PromotionQuizController;
@@ -266,6 +267,10 @@ Route::middleware(['jwt', 'role:0'])->prefix('v1')->group(function () {
     Route::get('menu-settings', [MenuSettingController::class, 'index']);
     Route::post('menu-settings', [MenuSettingController::class, 'update']);
 
+    // Maintenance / announcement banner under the PWA header (admin).
+    Route::get('announcement', [AnnouncementController::class, 'show']);
+    Route::post('announcement', [AnnouncementController::class, 'update']);
+
     Route::patch('company-documents/status-update', [CompanyDocumentController::class, 'statusUpdate']);
     Route::resource('company-documents', CompanyDocumentController::class)
         ->where(['company_document' => '[0-9]+']);
@@ -450,4 +455,7 @@ Route::prefix('v1')->middleware('throttle:60,1')->group(function () {
 
     // Public: which Android app builds may still be used (forced update).
     Route::get('app-version', [AppVersionController::class, 'show']);
+
+    // Public: the announcement banner to show in the app right now.
+    Route::get('announcement/current', [AnnouncementController::class, 'current']);
 });
