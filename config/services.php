@@ -96,6 +96,12 @@ return [
         // test on LIVE; set OMNIWARE_MIN_PART=100 (or change this default)
         // once testing is done.
         'min_part'          => (float) env('OMNIWARE_MIN_PART', 1),
+        // Payment tabs shown on Omniware's page, in this order: cc (cards),
+        // nb (net banking), upi, w (wallet), atm, dp. Default "cc,upi" while
+        // net banking fails on our LIVE account (raised with Omniware,
+        // 2026-12). To bring net banking back: OMNIWARE_PAYMENT_OPTIONS=cc,nb,upi
+        // Empty = every option enabled on the account.
+        'payment_options'   => env('OMNIWARE_PAYMENT_OPTIONS', 'cc,upi'),
     ],
 
 ];

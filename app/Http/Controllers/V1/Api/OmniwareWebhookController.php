@@ -75,7 +75,8 @@ class OmniwareWebhookController extends Controller
 
         $payment = PromoterPayment::where('order_id', $orderId)->first();
         if (!$payment) {
-            // Test-page orders (TST...) are stateless and land here too.
+            // Not one of our orders (e.g. a payment from another system on
+            // the same merchant account). Acknowledge so it isn't resent.
             return response('OK', 200);
         }
 

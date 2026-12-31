@@ -13,6 +13,7 @@ use App\Services\PaymentSettlement;
 use App\Services\PromoterPinService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Validator;
 use Throwable;
@@ -48,6 +49,21 @@ class PromoterPaymentController extends Controller
      * env OMNIWARE_MIN_PART — temporarily 1 for testing, 100 for go-live).
      * A balance below it is paid in one go.
      */
+    /**
+     * Payment tabs to show on Omniware's page (config payment_options), as
+     * the comma list the gateway expects, or null for all of them. Unknown
+     * values are dropped so a typo in .env cannot break every payment.
+     */
+    private function paymentOptions(): ?string
+    {
+        $allowed = ['cc', 'nb', 'upi', 'w', 'atm', 'dp'];
+        $picked = array_values(array_unique(array_filter(
+            array_map(fn ($o) => strtolower(trim($o)), explode(',', (string) config('services.omniware.payment_options', ''))),
+            fn ($o) => in_array($o, $allowed, true)
+        )));
+        return $picked ? implode(',', $picked) : null;
+    }
+
     private function minPart(): float
     {
         return max(1.0, (float) config('services.omniware.min_part', 100));
@@ -222,24 +238,6 @@ class PromoterPaymentController extends Controller
             return $this->fail('The price for this plan is not set up yet. Please contact support.');
         }
 
-        // How much to charge now: the client picks a part of the balance; the
-        // server decides whether it fits. Money that may still land from an
-        // attempt in progress counts as taken, so the pack cannot be overpaid.
-        $balance = $this->pins->balance($promoter);
-        $inFlight = $this->pins->inFlightAmount((int) $promoter->id);
-        $open = round($balance - $inFlight, 2);
-        if ($open <= 0) {
-            return $this->fail('A payment of Rs. ' . number_format($inFlight, 2) . ' is still being processed. Please wait a few minutes, or check it in My Payments History.');
-        }
-        $amount = $request->filled('amount') ? round((float) $request->input('amount'), 2) : $open;
-        if ($amount - $open > 0.009) {
-            return $this->fail('You can pay at most Rs. ' . number_format($open, 2) . ' (the balance' . ($inFlight > 0 ? ' not already in progress' : '') . ').');
-        }
-        $minPart = min($this->minPart(), $open);
-        if ($amount + 0.009 < $minPart) {
-            return $this->fail('The smallest part you can pay is Rs. ' . number_format($minPart, 2) . '.');
-        }
-
         // Payer details: profile first, the app's corrections on top. Built
         // and validated here so a missing profile field fails with a message
         // the user can act on, rather than as a gateway error.
@@ -274,27 +272,65 @@ class PromoterPaymentController extends Controller
             ], 422);
         }
 
-        // Paying online locks the pack to online and fixes its target amount.
-        $this->pins->lockAmountDue($promoter, $due);
-        if ($promoter->payment_choice !== UserPromoter::PAYMENT_CHOICE_ONLINE) {
-            $promoter->payment_choice = UserPromoter::PAYMENT_CHOICE_ONLINE;
-            $promoter->payment_choice_at = now();
-            $promoter->save();
-        }
+        // Checked and created under a lock on the request, so two taps on Pay
+        // (or two devices) cannot both start a payment for the same balance
+        // and overpay the pack.
+        $started = DB::transaction(function () use ($promoter, $request, $user, $origin, $due) {
+            $promoter = UserPromoter::whereKey($promoter->id)->lockForUpdate()->first();
+            if (!$promoter || (int) $promoter->status !== UserPromoter::PIN_STATUS_PENDING) {
+                return 'This request is no longer waiting for payment.';
+            }
+            if ($promoter->payment_choice === UserPromoter::PAYMENT_CHOICE_CASH) {
+                return 'You chose to pay in cash. Switch to online payment first to pay online.';
+            }
 
-        $payment = PromoterPayment::create([
-            'user_id'          => $user->id,
-            'user_promoter_id' => $promoter->id,
-            'level'            => (int) $promoter->level,
-            'order_id'         => PromoterPayment::newOrderId(),
-            'amount'           => $amount,
-            'currency'         => 'INR',
-            'mode'             => $this->gateway->mode(),
-            'status'           => PromoterPayment::STATUS_INITIATED,
-            'redirect_to'      => $origin,
-            'created_by'       => $user->id,
-            'updated_by'       => $user->id,
-        ]);
+            // How much to charge now: the client picks a part of the balance;
+            // the server decides whether it fits. Money that may still land
+            // from an attempt in progress counts as taken, so the pack cannot
+            // be overpaid.
+            $balance = $this->pins->balance($promoter);
+            $inFlight = $this->pins->inFlightAmount((int) $promoter->id);
+            $open = round($balance - $inFlight, 2);
+            if ($open <= 0) {
+                return 'A payment of Rs. ' . number_format($inFlight, 2) . ' is still being processed. Please wait a few minutes, or check it in My Payments History.';
+            }
+            $amount = $request->filled('amount') ? round((float) $request->input('amount'), 2) : $open;
+            if ($amount - $open > 0.009) {
+                return 'You can pay at most Rs. ' . number_format($open, 2) . ' (the balance' . ($inFlight > 0 ? ' not already in progress' : '') . ').';
+            }
+            $minPart = min($this->minPart(), $open);
+            if ($amount + 0.009 < $minPart) {
+                return 'The smallest part you can pay is Rs. ' . number_format($minPart, 2) . '.';
+            }
+
+            // Paying online locks the pack to online and fixes its target amount.
+            $this->pins->lockAmountDue($promoter, $due);
+            if ($promoter->payment_choice !== UserPromoter::PAYMENT_CHOICE_ONLINE) {
+                $promoter->payment_choice = UserPromoter::PAYMENT_CHOICE_ONLINE;
+                $promoter->payment_choice_at = now();
+                $promoter->save();
+            }
+
+            $payment = PromoterPayment::create([
+                'user_id'          => $user->id,
+                'user_promoter_id' => $promoter->id,
+                'level'            => (int) $promoter->level,
+                'order_id'         => PromoterPayment::newOrderId(),
+                'amount'           => $amount,
+                'currency'         => 'INR',
+                'mode'             => $this->gateway->mode(),
+                'status'           => PromoterPayment::STATUS_INITIATED,
+                'redirect_to'      => $origin,
+                'created_by'       => $user->id,
+                'updated_by'       => $user->id,
+            ]);
+
+            return [$payment, $balance, $amount];
+        });
+        if (is_string($started)) {
+            return $this->fail($started);
+        }
+        [$payment, $balance, $amount] = $started;
 
         $params = [
             'order_id'    => $payment->order_id,
@@ -312,6 +348,8 @@ class PromoterPaymentController extends Controller
             'country'     => 'IND',
             'udf1'        => 'promoter-plan',
             'udf2'        => (string) $promoter->id,
+            // Only the methods that work on our account (null = all).
+            'payment_options' => $this->paymentOptions(),
             'return_url'  => $this->settlement->returnUrl($request),
         ];
         $payment->update(['request_payload' => array_filter($params, fn ($v) => $v !== null && $v !== '')]);
@@ -448,6 +486,19 @@ class PromoterPaymentController extends Controller
             return $this->fail('Only the full plan price of Rs. ' . number_format($planAmount, 2) . ' can be recorded. Part payments are not accepted.');
         }
 
+        $adminId = Auth::id();
+
+        // Re-checked and recorded under a lock on the request, so a double
+        // click (or two admins at once) cannot record the money twice.
+        $payment = DB::transaction(function () use ($promoter, $request, $planAmount, $adminId) {
+        $promoter = UserPromoter::whereKey($promoter->id)->lockForUpdate()->first();
+        if (!$promoter || (int) $promoter->status !== UserPromoter::PIN_STATUS_PENDING) {
+            return 'This request is no longer waiting for payment.';
+        }
+        if ($this->pins->hasAnyPayment((int) $promoter->id)) {
+            return 'This request already has a payment recorded.';
+        }
+
         // The promoter may be paying online right now. Recording cash on top
         // would charge them twice.
         $onlineInProgress = PromoterPayment::where('user_promoter_id', $promoter->id)
@@ -456,12 +507,11 @@ class PromoterPaymentController extends Controller
             ->where('created_at', '>=', now()->subMinutes(30))
             ->exists();
         if ($onlineInProgress) {
-            return $this->fail('The promoter started an online payment in the last 30 minutes. Wait for it to finish before recording an offline payment.');
+            return 'The promoter started an online payment in the last 30 minutes. Wait for it to finish before recording an offline payment.';
         }
 
-        $adminId = Auth::id();
         $this->pins->lockAmountDue($promoter, $planAmount);
-        $payment = PromoterPayment::create([
+        return PromoterPayment::create([
             'user_id'          => $promoter->user_id,
             'user_promoter_id' => $promoter->id,
             'level'            => (int) $promoter->level,
@@ -479,6 +529,10 @@ class PromoterPaymentController extends Controller
             'created_by'       => $adminId,
             'updated_by'       => $adminId,
         ]);
+        });
+        if (is_string($payment)) {
+            return $this->fail($payment);
+        }
 
         Log::info('Offline plan payment recorded', [
             'user_promoter_id' => $promoter->id,

@@ -32,6 +32,14 @@ class PaymentSettlement
     public function settle(PromoterPayment $payment, array $data, string $via, ?bool $hashVerified = null): PromoterPayment
     {
         return DB::transaction(function () use ($payment, $data, $via, $hashVerified) {
+            // Request first, then the payment — the same order refunds and
+            // new payments lock in, so they queue instead of deadlocking.
+            // Holding the request lock also means two parts settling at the
+            // same moment are counted one after the other, so the one that
+            // completes the pack always sees the other and issues the pin.
+            if ($payment->user_promoter_id) {
+                UserPromoter::whereKey($payment->user_promoter_id)->lockForUpdate()->first();
+            }
             $row = PromoterPayment::whereKey($payment->id)->lockForUpdate()->first();
 
             if (in_array((int) $row->status, [PromoterPayment::STATUS_SUCCESS, PromoterPayment::STATUS_REFUNDED], true)) {
