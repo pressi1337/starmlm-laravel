@@ -13,7 +13,16 @@ class UserPromoter extends Model
     const PIN_STATUS_ACTIVATED = 2;
     const PIN_STATUS_REJECTED = 3; 
     const PROMOTER_STATUS_CLOSED = 4;
+
+    // How the promoter chose to pay for the pack (payment_choice). NULL = not
+    // chosen yet, treated as ONLINE.
+    const PAYMENT_CHOICE_ONLINE = 'ONLINE';
+    const PAYMENT_CHOICE_CASH = 'CASH';
+
     protected $fillable = [
+        'payment_choice',
+        'payment_choice_at',
+        'payable_amount',
         'user_id',
         'level',
         'gift_delivery_type',
@@ -84,58 +93,5 @@ class UserPromoter extends Model
         }
 
         return $raised;
-    }
-
-    /**
-     * Auto-reject pin requests for which no pin was generated within $days of
-     * the request. "No pin generated" = the row is still PIN_STATUS_PENDING
-     * (generatePin would have moved it to APPROVED). Mirrors
-     * UserPromoterController::pinRejected() — sets the row to REJECTED and
-     * resets the user's promoter_status (back to their existing activated level
-     * if they have one, otherwise null). Idempotent; never touches a request
-     * that has since been generated, activated, or rejected.
-     *
-     * Pass $userId to limit the sweep to a single user (lazy fallback); omit it
-     * to sweep everyone (maintenance middleware). Returns the number rejected.
-     */
-    public static function autoRejectStalePins(int $days = 5, ?int $userId = null): int
-    {
-        $cutoff = now()->subDays($days);
-
-        $query = self::where('status', self::PIN_STATUS_PENDING)
-            ->where('is_deleted', 0)
-            ->where('created_at', '<=', $cutoff);
-
-        if ($userId !== null) {
-            $query->where('user_id', $userId);
-        }
-
-        $rejected = 0;
-        foreach ($query->get() as $promoter) {
-            // Re-check so a pin generated/rejected between the query and here is
-            // never clobbered.
-            $fresh = self::find($promoter->id);
-            if (!$fresh || $fresh->is_deleted || (int) $fresh->status !== self::PIN_STATUS_PENDING) {
-                continue;
-            }
-
-            $fresh->status = self::PIN_STATUS_REJECTED;
-            $fresh->updated_by = null; // system action — no admin actor
-            $fresh->save();
-
-            $user = User::find($fresh->user_id);
-            if ($user) {
-                // Same as pinRejected(): keep them at their existing activated
-                // level if they already have one, otherwise clear the status.
-                $user->promoter_status = ($user->current_promoter_level === null)
-                    ? null
-                    : User::PROMOTER_STATUS_ACTIVATED;
-                $user->save();
-            }
-
-            $rejected++;
-        }
-
-        return $rejected;
     }
 }

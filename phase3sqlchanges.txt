@@ -2579,3 +2579,246 @@ VALUES ('contact-us', 'Contact Us', '<p>We are happy to help with anything to do
 -- DELETE FROM `migrations` WHERE `migration` = '2026_09_21_000001_create_promoter_payments_table';
 -- (tax_payments is a separate feature and is NOT affected.)
 -- ============================================================
+
+
+-- ============================================================
+-- 2026-12-21: Promoter plan payments (Omniware / Federal Bank).
+-- Equivalent of migration 2026_12_21_000001_create_promoter_payments_table.
+-- (The old promoter_payments table was dropped on 2026-12-13; this is the
+-- fresh one for the reworked flow.)
+--
+-- One row per payment ATTEMPT — the gateway rejects a reused order_id, so a
+-- retry after a failure is a new row with a new order_id. An offline
+-- collection recorded by an admin is a row with status = 1 and
+-- settled_via = 'offline'.
+-- ============================================================
+
+CREATE TABLE IF NOT EXISTS `promoter_payments` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `user_id` BIGINT UNSIGNED NOT NULL,
+    `user_promoter_id` BIGINT UNSIGNED NOT NULL,
+    `level` TINYINT NOT NULL,
+    `order_id` VARCHAR(30) NOT NULL,
+    `amount` DECIMAL(12,2) NOT NULL,
+    `currency` VARCHAR(3) NOT NULL DEFAULT 'INR',
+    `mode` VARCHAR(4) NOT NULL DEFAULT 'LIVE',
+    -- 0 initiated, 1 success, 2 failed, 3 cancelled, 4 refunded
+    `status` TINYINT NOT NULL DEFAULT 0,
+    `gateway_uuid` VARCHAR(64) NULL DEFAULT NULL,
+    `payment_url` VARCHAR(500) NULL DEFAULT NULL,
+    `url_expires_at` DATETIME NULL DEFAULT NULL,
+    `redirect_to` VARCHAR(255) NULL DEFAULT NULL,
+    `request_payload` JSON NULL DEFAULT NULL,
+    `transaction_id` VARCHAR(64) NULL DEFAULT NULL,
+    `response_code` INT NULL DEFAULT NULL,
+    `response_message` VARCHAR(255) NULL DEFAULT NULL,
+    `error_desc` VARCHAR(500) NULL DEFAULT NULL,
+    `payment_mode` VARCHAR(100) NULL DEFAULT NULL,
+    `payment_channel` VARCHAR(100) NULL DEFAULT NULL,
+    `payment_datetime` VARCHAR(30) NULL DEFAULT NULL,
+    -- return | callback | status_api | offline
+    `settled_via` VARCHAR(20) NULL DEFAULT NULL,
+    `offline_note` VARCHAR(255) NULL DEFAULT NULL,
+    -- 1 = response hash matched, 0 = mismatch, NULL = not checked
+    `hash_verified` TINYINT NULL DEFAULT NULL,
+    `paid_at` DATETIME NULL DEFAULT NULL,
+    `gateway_response` JSON NULL DEFAULT NULL,
+    -- Refund: full amount, same mode as paid, only before pin activation.
+    -- refund_mode GATEWAY = refunded from the Omniware merchant dashboard.
+    `refunded_at` DATETIME NULL DEFAULT NULL,
+    `refund_mode` VARCHAR(20) NULL DEFAULT NULL,
+    `refund_reference` VARCHAR(64) NULL DEFAULT NULL,
+    `refund_note` VARCHAR(255) NULL DEFAULT NULL,
+    `refunded_by` BIGINT UNSIGNED NULL DEFAULT NULL,
+    `is_active` TINYINT NOT NULL DEFAULT 1,
+    `is_deleted` TINYINT NOT NULL DEFAULT 0,
+    `created_by` BIGINT UNSIGNED NULL DEFAULT NULL,
+    `updated_by` BIGINT UNSIGNED NULL DEFAULT NULL,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `promoter_payments_order_id_unique` (`order_id`),
+    KEY `promoter_payments_user_promoter_id_status_index` (`user_promoter_id`, `status`),
+    KEY `promoter_payments_user_id_created_at_index` (`user_id`, `created_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- If this server ALSO runs `php artisan migrate`, record the migration as done:
+-- INSERT INTO `migrations` (`migration`, `batch`)
+-- SELECT '2026_12_21_000001_create_promoter_payments_table', IFNULL(MAX(`batch`),0)+1 FROM `migrations`;
+
+-- A plan payment needs a price for its level, or the app refuses to start one:
+-- SELECT `level`, `product_name`, `price` FROM `product_prices` WHERE `is_deleted`=0 AND `is_active`=1;
+
+-- Plan payments, newest first:
+-- SELECT p.`order_id`, p.`amount`, p.`status`, p.`settled_via`, p.`payment_mode`,
+--        p.`user_promoter_id`, up.`status` AS pin_status, p.`paid_at`
+-- FROM `promoter_payments` p LEFT JOIN `user_promoters` up ON up.`id` = p.`user_promoter_id`
+-- WHERE p.`is_deleted` = 0 ORDER BY p.`id` DESC LIMIT 50;
+
+-- ----- Rollback -----
+-- DROP TABLE `promoter_payments`;
+
+
+-- ============================================================
+-- 2026-12-21: Cash option on "Buy Product Pack".
+-- Equivalent of migration 2026_12_21_000002_add_payment_choice_to_user_promoters.
+-- How the promoter chose to pay: 'ONLINE' (UPI / card / net banking through
+-- Omniware) or 'CASH' (the full amount at the office, confirmed by an admin
+-- with Record Payment). NULL = not chosen yet, treated as ONLINE.
+-- ============================================================
+
+ALTER TABLE `user_promoters`
+    ADD COLUMN `payment_choice` VARCHAR(10) NULL DEFAULT NULL AFTER `status`,
+    ADD COLUMN `payment_choice_at` DATETIME NULL DEFAULT NULL AFTER `payment_choice`;
+
+-- If this server ALSO runs `php artisan migrate`, record the migration as done:
+-- INSERT INTO `migrations` (`migration`, `batch`)
+-- SELECT '2026_12_21_000002_add_payment_choice_to_user_promoters', IFNULL(MAX(`batch`),0)+1 FROM `migrations`;
+
+-- Promoters waiting to pay in cash:
+-- SELECT up.`id`, up.`user_id`, up.`level`, up.`payment_choice_at`
+-- FROM `user_promoters` up
+-- WHERE up.`payment_choice` = 'CASH' AND up.`status` = 0 AND up.`is_deleted` = 0;
+
+-- ----- Rollback -----
+-- ALTER TABLE `user_promoters` DROP COLUMN `payment_choice_at`, DROP COLUMN `payment_choice`;
+
+-- =====================================================================
+-- 2026-12-22 — Part payments for product packs (online only)
+-- Equivalent of migration 2026_12_22_000001_add_payable_amount_to_user_promoters.
+-- Online payments may come in parts (e.g. 5,000 as 2,000 + 1,000 + 2,000);
+-- the pin is issued once the successful payments add up to payable_amount.
+-- payable_amount is the pack price fixed when the first payment starts, so a
+-- Product Prices change half-way through does not move the target.
+-- Cash stays one full payment. NULL = no payment yet (current price applies).
+-- =====================================================================
+ALTER TABLE `user_promoters`
+    ADD COLUMN `payable_amount` DECIMAL(12,2) NULL DEFAULT NULL AFTER `payment_choice_at`;
+
+-- If this server ALSO runs `php artisan migrate`, record the migration as done:
+-- INSERT INTO `migrations` (`migration`, `batch`)
+-- SELECT '2026_12_22_000001_add_payable_amount_to_user_promoters', IFNULL(MAX(`batch`),0)+1 FROM `migrations`;
+
+-- Packs part-paid online (paid so far vs. target):
+-- SELECT up.`id`, up.`user_id`, up.`payable_amount`, SUM(pp.`amount`) AS paid
+-- FROM `user_promoters` up
+-- JOIN `promoter_payments` pp ON pp.`user_promoter_id` = up.`id` AND pp.`status` = 1 AND pp.`is_deleted` = 0
+-- WHERE up.`status` = 0 AND up.`is_deleted` = 0
+-- GROUP BY up.`id` HAVING paid < up.`payable_amount`;
+
+-- ----- Rollback -----
+-- ALTER TABLE `user_promoters` DROP COLUMN `payable_amount`;
+
+-- =====================================================================
+-- 2026-12-24 — Refunds through the Omniware Refund API
+-- Equivalent of migration 2026_12_24_000001_add_gateway_refund_to_promoter_payments.
+-- The admin's Refund button now calls Omniware /v2/refundrequest itself (no
+-- more refunding in the dashboard and typing the reference). We keep
+-- Omniware's refund_id and its refund status ("initiated" until checked with
+-- /v2/refundstatus, then e.g. "Customer Refunded"). NULL refund_status =
+-- recorded by hand (cash, or refunded in the dashboard and recorded).
+-- =====================================================================
+ALTER TABLE `promoter_payments`
+    ADD COLUMN `gateway_refund_id` VARCHAR(30) NULL DEFAULT NULL AFTER `refund_note`,
+    ADD COLUMN `refund_status` VARCHAR(40) NULL DEFAULT NULL AFTER `gateway_refund_id`,
+    ADD COLUMN `refund_checked_at` DATETIME NULL DEFAULT NULL AFTER `refund_status`;
+
+-- If this server ALSO runs `php artisan migrate`, record the migration as done:
+-- INSERT INTO `migrations` (`migration`, `batch`)
+-- SELECT '2026_12_24_000001_add_gateway_refund_to_promoter_payments', IFNULL(MAX(`batch`),0)+1 FROM `migrations`;
+
+-- Gateway refunds still waiting for the bank:
+-- SELECT `order_id`, `amount`, `gateway_refund_id`, `refund_status`, `refunded_at`
+-- FROM `promoter_payments`
+-- WHERE `status` = 4 AND `gateway_refund_id` IS NOT NULL
+--   AND (`refund_status` IS NULL OR `refund_status` NOT LIKE '%Refunded%');
+
+-- ----- Rollback -----
+-- ALTER TABLE `promoter_payments` DROP COLUMN `refund_checked_at`, DROP COLUMN `refund_status`, DROP COLUMN `gateway_refund_id`;
+
+
+-- =====================================================================
+-- 2026-12-25 — Total pack price per level (what the promoter pays)
+-- Equivalent of migration 2026_12_25_000001_add_pack_price_to_product_prices.
+-- Promoter plan payments (online and cash) now charge this admin-entered
+-- total instead of the sales price, so the amount is exact with no rounding
+-- drift. Invoices are unchanged: they still bill price (per box) x quantity.
+-- NULL = not set: payments for that level are refused until the admin sets it.
+-- Requests that already took a payment keep their locked user_promoters.payable_amount.
+-- =====================================================================
+ALTER TABLE `product_prices`
+    ADD COLUMN `pack_price` DECIMAL(12,2) NULL DEFAULT NULL AFTER `mrp`;
+
+-- If this server ALSO runs `php artisan migrate`, record the migration as done:
+-- INSERT INTO `migrations` (`migration`, `batch`)
+-- SELECT '2026_12_25_000001_add_pack_price_to_product_prices', IFNULL(MAX(`batch`),0)+1 FROM `migrations`;
+
+-- Levels with no pack price yet (payments blocked for these):
+-- SELECT `level`, `product_name`, `price`, `pack_price` FROM `product_prices`
+-- WHERE `is_deleted` = 0 AND `is_active` = 1 AND (`pack_price` IS NULL OR `pack_price` <= 0);
+
+-- ----- Rollback -----
+-- ALTER TABLE `product_prices` DROP COLUMN `pack_price`;
+
+
+-- =====================================================================
+-- 2027-01-01 — DATA BACKFILL: requests from before online payments
+-- Safe to re-run (skips any request that already has a payment). RUN ONCE
+-- AT GO-LIVE, AFTER every level has its Total Pack Price set in Admin ->
+-- Product Price.
+--   * Pin generated (1) / activated (2), no payment row -> CASH payment
+--     received for the level's pack price, dated pin_generated_at.
+--   * Pending (0), no payment, no choice -> marked as a cash request.
+--   * Rejected (3) / closed (4) -> untouched (no money was taken).
+-- =====================================================================
+
+-- 0) Check first: levels with no pack price (fix these before running).
+-- SELECT level, product_name, pack_price FROM product_prices
+-- WHERE is_deleted = 0 AND is_active = 1 AND (pack_price IS NULL OR pack_price <= 0);
+
+-- 1) Pin generated / activated -> cash payment received.
+INSERT INTO `promoter_payments`
+    (`user_id`, `user_promoter_id`, `level`, `order_id`, `amount`, `currency`, `mode`, `status`,
+     `payment_mode`, `payment_channel`, `settled_via`, `offline_note`, `paid_at`,
+     `is_active`, `is_deleted`, `created_at`, `updated_at`)
+SELECT up.user_id, up.id, up.level,
+       CONCAT('SUWL', LPAD(up.id, 8, '0')),
+       pp.pack_price, 'INR', 'LIVE', 1,
+       'CASH', 'OFFLINE', 'offline', 'Backfill: cash received before online payments',
+       COALESCE(up.pin_generated_at, up.activated_at, up.created_at),
+       1, 0,
+       COALESCE(up.pin_generated_at, up.activated_at, up.created_at), NOW()
+FROM `user_promoters` up
+JOIN `product_prices` pp ON pp.level = up.level AND pp.is_deleted = 0 AND pp.is_active = 1 AND pp.pack_price > 0
+WHERE up.is_deleted = 0
+  AND up.status IN (1, 2)
+  AND NOT EXISTS (SELECT 1 FROM `promoter_payments` x WHERE x.user_promoter_id = up.id);
+
+-- 1b) Lock the amount and mark the mode on those requests.
+UPDATE `user_promoters` up
+JOIN `promoter_payments` p ON p.user_promoter_id = up.id AND p.order_id = CONCAT('SUWL', LPAD(up.id, 8, '0'))
+SET up.payable_amount    = COALESCE(up.payable_amount, p.amount),
+    up.payment_choice    = 'CASH',
+    up.payment_choice_at = COALESCE(up.payment_choice_at, p.paid_at),
+    up.updated_at        = up.updated_at;
+
+-- 2) Pending, no payment, no choice yet -> cash request.
+UPDATE `user_promoters` up
+SET up.payment_choice = 'CASH', up.payment_choice_at = up.created_at, up.updated_at = up.updated_at
+WHERE up.is_deleted = 0 AND up.status = 0 AND up.payment_choice IS NULL
+  AND NOT EXISTS (SELECT 1 FROM `promoter_payments` x WHERE x.user_promoter_id = up.id);
+
+-- Check afterwards:
+-- SELECT COUNT(*), SUM(amount) FROM promoter_payments WHERE order_id LIKE 'SUWL%';
+-- SELECT status, COUNT(*) FROM user_promoters up WHERE is_deleted = 0
+--   AND NOT EXISTS (SELECT 1 FROM promoter_payments x WHERE x.user_promoter_id = up.id) GROUP BY status;
+--   (only 3 = rejected, and 0 = pending cash requests, should remain)
+
+-- ----- Rollback -----
+-- UPDATE user_promoters up JOIN promoter_payments p ON p.user_promoter_id = up.id AND p.order_id LIKE 'SUWL%'
+--   SET up.payable_amount = NULL, up.payment_choice = NULL, up.payment_choice_at = NULL, up.updated_at = up.updated_at;
+-- DELETE FROM promoter_payments WHERE order_id LIKE 'SUWL%' AND offline_note = 'Backfill: cash received before online payments';
+-- (Pending cash requests from step 2 cannot be told apart from real ones afterwards;
+--  to undo them run, right after step 2 only:
+--  UPDATE user_promoters SET payment_choice = NULL, payment_choice_at = NULL, updated_at = updated_at
+--  WHERE status = 0 AND payment_choice = 'CASH' AND payment_choice_at = created_at;)

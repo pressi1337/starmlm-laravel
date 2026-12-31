@@ -91,9 +91,28 @@ return [
         'mode'              => env('OMNIWARE_MODE', 'TEST'),
         'callback_base_url' => env('OMNIWARE_CALLBACK_BASE_URL'),
         'admin_hosts'       => env('OMNIWARE_ADMIN_HOSTS', 'starupworld.com,starup.in,startup.co.in,localhost,127.0.0.1'),
-        // Where to send the browser if a return cannot be verified.
-        'test_return_fallback' => env('OMNIWARE_TEST_RETURN_FALLBACK', 'https://dev.starupworld.com'),
         'timeout'           => (int) env('OMNIWARE_TIMEOUT', 20),
+        // Smallest online part payment, in rupees. TEMPORARILY 1 while we
+        // test on LIVE; set OMNIWARE_MIN_PART=100 (or change this default)
+        // once testing is done.
+        'min_part'          => (float) env('OMNIWARE_MIN_PART', 1),
+        // Payment tabs shown on Omniware's page, in this order: cc (cards),
+        // nb (net banking), upi, w (wallet), atm, dp. Default "cc,upi" while
+        // net banking fails on our LIVE account (raised with Omniware,
+        // 2026-12). To bring net banking back: OMNIWARE_PAYMENT_OPTIONS=cc,nb,upi
+        // Empty = every option enabled on the account.
+        'payment_options'   => env('OMNIWARE_PAYMENT_OPTIONS', 'cc,upi'),
+    ],
+
+    // Android app (installed from our website, not Play). The PWA blocks any
+    // app build below min_version_code with an "Update required" page.
+    // Raise APP_MIN_VERSION_CODE only AFTER the new APK is live at
+    // download_url. 0 = no forced update.
+    'android_app' => [
+        'min_version_code'    => (int) env('APP_MIN_VERSION_CODE', 0),
+        'latest_version_code' => (int) env('APP_LATEST_VERSION_CODE', 0),
+        'latest_version_name' => env('APP_LATEST_VERSION_NAME', ''),
+        'download_url'        => env('APP_DOWNLOAD_URL', 'https://starupworld.com/app.apk'),
     ],
 
 ];

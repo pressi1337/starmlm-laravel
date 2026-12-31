@@ -73,6 +73,16 @@ return [
             'replace_placeholders' => true,
         ],
 
+        // Background jobs (payments:recheck …): one line per run, so you can
+        // see the scheduler is alive. storage/logs/scheduler-YYYY-MM-DD.log
+        'scheduler' => [
+            'driver' => 'daily',
+            'path' => storage_path('logs/scheduler.log'),
+            'level' => 'info',
+            'days' => 14,
+            'replace_placeholders' => true,
+        ],
+
         'slack' => [
             'driver' => 'slack',
             'url' => env('LOG_SLACK_WEBHOOK_URL'),

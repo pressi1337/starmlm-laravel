@@ -12,6 +12,9 @@ use App\Models\User;
 use App\Models\UserPromoter;
 use App\Models\PromoterBoxRequest;
 use App\Models\OfferPoint;
+use App\Models\ProductPrice;
+use App\Models\PromoterPayment;
+use App\Services\PromoterPinService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Auth;
@@ -261,14 +264,78 @@ class UserPromoterController extends Controller
                     ->take($page_size);
             })
             ->with('user')
-            ->get()
-            ->map(function ($user_promoter) {
+            ->get();
+
+        // Plan payment per request, so the console can show Paid/Unpaid and
+        // keep Generate Pin closed until the money is in. One query per page.
+        $payments = $this->planPaymentsFor($user_promoters->pluck('id')->all());
+
+        $pins = app(PromoterPinService::class);
+        $user_promoters = $user_promoters->map(function ($user_promoter) use ($payments, $pins) {
                 $user_promoter->created_at_formatted = $user_promoter->created_at
                     ? $user_promoter->created_at->format('d-m-Y h:i A')
                     : '-';
                 $user_promoter->updated_at_formatted = $user_promoter->updated_at
                     ? $user_promoter->updated_at->format('d-m-Y h:i A')
                     : '-';
+
+                $price = ProductPrice::forLevel($user_promoter->level);
+                $rows = $payments[$user_promoter->id] ?? collect();
+                $successes = $rows->where('status', PromoterPayment::STATUS_SUCCESS);
+                $refunds = $rows->where('status', PromoterPayment::STATUS_REFUNDED);
+                $due = $user_promoter->payable_amount !== null
+                    ? (float) $user_promoter->payable_amount
+                    : $price?->packPrice();
+                $paidAmount = round((float) $successes->sum('amount'), 2);
+                $balance = $due === null ? null : max(0.0, round($due - $paidAmount, 2));
+                // "Refunded" = the whole pack was refunded and closed. A part
+                // refunded while the pack stays open is not that.
+                $refunded = $successes->isEmpty() && $refunds->isNotEmpty()
+                    && (int) $user_promoter->status === UserPromoter::PROMOTER_STATUS_CLOSED;
+                // Newest money row — the one the console shows details for.
+                $paid = $successes->sortByDesc('id')->first() ?? $refunds->sortByDesc('id')->first();
+
+                $user_promoter->plan_amount = $due;
+                $user_promoter->plan_product = $price ? $price->product_name : null;
+                $user_promoter->paid_amount = $paidAmount;
+                $user_promoter->balance = $balance;
+                $user_promoter->parts_count = $successes->count();
+                $user_promoter->is_paid = $paidAmount > 0 && $balance !== null && $balance <= 0.009;
+                $user_promoter->is_part_paid = $paidAmount > 0 && !$user_promoter->is_paid;
+                $user_promoter->is_refunded = $refunded;
+                // Refund is possible from the first payment until the pin is activated.
+                $user_promoter->can_refund = $paidAmount > 0 && in_array(
+                    (int) $user_promoter->status,
+                    [UserPromoter::PIN_STATUS_PENDING, UserPromoter::PIN_STATUS_APPROVED],
+                    true
+                );
+                // Each paid part, and whether it can be refunded on its own.
+                $user_promoter->parts = $successes->sortBy('id')->values()->map(fn ($p) => [
+                    'order_id'       => $p->order_id,
+                    'amount'         => (float) $p->amount,
+                    'paid_at'        => $p->paid_at,
+                    'transaction_id' => $p->transaction_id,
+                    'payment_mode'   => $p->payment_mode,
+                    'is_offline'     => $p->settled_via === 'offline',
+                    'refund_blocker' => $pins->partRefundBlocker($user_promoter, $p),
+                ])->all();
+                $user_promoter->payment = $paid ? [
+                    'order_id'     => $paid->order_id,
+                    'amount'       => $refunded ? (float) $refunds->sum('amount') : $paidAmount,
+                    'payment_mode' => $paid->payment_mode,
+                    'settled_via'  => $paid->settled_via,
+                    'is_offline'   => $paid->settled_via === 'offline',
+                    'reference'    => $paid->transaction_id,
+                    'offline_note' => $paid->offline_note,
+                    'paid_at'      => $paid->paid_at,
+                    'refunded_at'      => $paid->refunded_at,
+                    'refund_mode'      => $paid->refund_mode,
+                    'refund_reference' => $paid->refund_reference,
+                    'refund_note'      => $paid->refund_note,
+                    'gateway_refund_id' => $paid->gateway_refund_id,
+                    'refund_status'     => $paid->refund_status,
+                ] : null;
+
                 return $user_promoter;
             });
 
@@ -285,6 +352,24 @@ class UserPromoterController extends Controller
                 'total_records' => $total_records
             ]
         ], 200);
+    }
+
+    /**
+     * The paid (or refunded) plan payments for each of $promoterIds, grouped
+     * by request id — several when a pack is paid online in parts.
+     */
+    private function planPaymentsFor(array $promoterIds)
+    {
+        if (!$promoterIds) {
+            return collect();
+        }
+
+        return PromoterPayment::whereIn('user_promoter_id', $promoterIds)
+            ->whereIn('status', [PromoterPayment::STATUS_SUCCESS, PromoterPayment::STATUS_REFUNDED])
+            ->where('is_deleted', 0)
+            ->orderBy('id')
+            ->get()
+            ->groupBy('user_promoter_id');
     }
 
     /**
@@ -356,7 +441,7 @@ class UserPromoterController extends Controller
 
             return Excel::download(
                 new PinRequestExport($rows),
-                'pin_requests_' . date('Y-m-d_H-i-s') . '.xlsx'
+                'product_pack_requests_' . date('Y-m-d_H-i-s') . '.xlsx'
             );
         } catch (\Throwable $e) {
             Log::error('Pin Request export failed', ['error' => $e->getMessage()]);
@@ -393,8 +478,8 @@ class UserPromoterController extends Controller
             // An already-issued pin that was never activated blocks a new
             // request. It used to not: only a status-0 row was checked, so a
             // user holding an un-activated pin could open a SECOND cycle. The
-            // old row keeps its pin forever (autoRejectStalePins only clears
-            // rows with no pin), so the app then showed that stale pin as
+            // old row keeps its pin forever (requests are only ever closed by
+            // an admin), so the app then showed that stale pin as
             // ready to activate the moment the new term was accepted — looking
             // exactly like a pin had been generated without the admin.
             $awaitingActivation = UserPromoter::where('user_id', $authId)
@@ -511,7 +596,16 @@ class UserPromoterController extends Controller
         ], 200);
     }
 
-    public function generatePin(Request $request)
+    /**
+     * Issue the activation pin for a request (admin action).
+     *
+     * The pin comes with the product pack the promoter buys, so an unpaid
+     * request is refused. Online payments never reach here — they issue the
+     * pin themselves the moment the gateway confirms them (PaymentSettlement).
+     * What reaches here is a promoter who paid offline: an admin records that
+     * payment (PromoterPaymentController::recordOffline), then presses this.
+     */
+    public function generatePin(Request $request, PromoterPinService $pins)
     {
         $promoter = UserPromoter::find($request->id);
 
@@ -519,16 +613,15 @@ class UserPromoterController extends Controller
             return response()->json(['success' => false, 'message' => 'Not found'], 400);
         }
 
-        $promoter->pin = strtoupper('PROM' . rand(1000, 9999));
-        $promoter->status = UserPromoter::PIN_STATUS_APPROVED;
-        $promoter->pin_generated_at = now();
-        $promoter->updated_by = Auth::id();
-        $promoter->save();
+        if (!$pins->isPaid((int) $promoter->id)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'This request has not been paid yet. Record the payment first, then generate the pin.',
+                'payment_required' => true,
+            ], 400);
+        }
 
-        $user = User::find($promoter->user_id);
-        $user->current_promoter_level = $promoter->level;
-        $user->promoter_status = User::PROMOTER_STATUS_APPROVED;
-        $user->save();
+        $promoter = $pins->generate($promoter, Auth::id());
 
         return response()->json([
             'success' => true,
@@ -536,12 +629,21 @@ class UserPromoterController extends Controller
             'data' => $promoter,
         ], 200);
     }
-    public function pinRejected(Request $request)
+    public function pinRejected(Request $request, PromoterPinService $pins)
     {
 
         $promoter = UserPromoter::find($request->id);
         if (!$promoter || $promoter->is_deleted) {
             return response()->json(['success' => false, 'message' => 'Not found'], 400);
+        }
+
+        // Rejecting a paid request would keep the promoter's money and give
+        // them nothing. Refund first (or generate the pin instead).
+        if ($pins->hasMoneyInFlight((int) $promoter->id)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'This request has a payment (paid, or in progress in the last 24 hours). Generate the pin, or refund the payment before rejecting.',
+            ], 400);
         }
 
         $promoter->status = UserPromoter::PIN_STATUS_REJECTED;
@@ -622,6 +724,16 @@ class UserPromoterController extends Controller
             // Manual level with no quantity sent: skip box creation here; the
             // user can request boxes later via the dedicated action. Keeps
             // activation working even if a client hasn't shipped the picker yet.
+        }
+
+        // Claim the pin atomically. A refund locks this row and voids the pin,
+        // so a refund and an activation racing each other can't both win.
+        $claimed = UserPromoter::whereKey($promoter->id)
+            ->where('status', UserPromoter::PIN_STATUS_APPROVED)
+            ->where('pin', $request->pin)
+            ->update(['status' => UserPromoter::PIN_STATUS_ACTIVATED]);
+        if (!$claimed) {
+            return response()->json(['success' => false, 'message' => 'Invalid PIN or not approved'], 400);
         }
 
         $promoter->status = UserPromoter::PIN_STATUS_ACTIVATED;
@@ -795,10 +907,10 @@ class UserPromoterController extends Controller
         // Per-user safety net: the traffic-driven maintenance middleware also
         // applies these ~once a minute, but running them here (scoped to this
         // user) gives the waiting user instant accuracy on their own pin page.
-        // Raise the term if it has been pending > 10 minutes... Idempotent.
+        // Raise the term if it has been pending > 10 minutes. Idempotent.
+        // (Requests are never auto-rejected: a pending request stays open
+        // until it is paid and its pin issued, or an admin rejects it.)
         UserPromoter::autoRaiseDueTerms(0, $userId);
-        // ...and reject the request if no pin was generated within 5 days.
-        UserPromoter::autoRejectStalePins(5, $userId);
 
         $promoters = UserPromoter::with('user')
             ->where('user_id', $userId)

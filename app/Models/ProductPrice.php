@@ -30,6 +30,7 @@ class ProductPrice extends Model
         'product_name',
         'price',
         'mrp',
+        'pack_price',
         'is_active',
         'is_deleted',
         'created_by',
@@ -39,6 +40,7 @@ class ProductPrice extends Model
     protected $casts = [
         'price' => 'decimal:2',
         'mrp'   => 'decimal:2',
+        'pack_price' => 'decimal:2',
     ];
 
     /** The live price row for a level, or null when none is configured. */
@@ -48,6 +50,36 @@ class ProductPrice extends Model
             ->where('is_deleted', 0)
             ->where('is_active', 1)
             ->first();
+    }
+
+    /**
+     * The total a promoter pays for this level's product pack, or null when
+     * the admin has not set it. Entered directly (not price x boxes) so the
+     * amount collected is exact; invoices still bill price x quantity.
+     */
+    public function packPrice(): ?float
+    {
+        return $this->pack_price !== null && (float) $this->pack_price > 0
+            ? round((float) $this->pack_price, 2)
+            : null;
+    }
+
+    /**
+     * Products in one level's pack: the level's total box cap (levels 3-4
+     * receive it in batches, but pay for the whole pack once).
+     */
+    public static function packSize($level): int
+    {
+        return (int) (PromoterBoxRequest::rulesForLevel($level)['cap'] ?? 0);
+    }
+
+    /** MRP of the whole pack (MRP is per product), or null when unset. */
+    public function packMrp(): ?float
+    {
+        $size = self::packSize($this->level);
+        return $this->mrp !== null && (float) $this->mrp > 0 && $size > 0
+            ? round((float) $this->mrp * $size, 2)
+            : null;
     }
 
     public static function levelLabel($level): string
