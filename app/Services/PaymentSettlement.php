@@ -166,14 +166,23 @@ class PaymentSettlement
      * gateway would not change that. Safe to run from several places at once
      * (settle() is idempotent and locked).
      *
+     * Every run writes one line to storage/logs/scheduler-YYYY-MM-DD.log
+     * ($source says who ran it: schedule, sweep or manual).
+     *
      * @return array{checked:int, settled:int, error:?string, skipped:bool}
      */
-    public function recheckPending(int $limit = 50, int $maxHours = 48, int $minAgeMinutes = 2): array
+    public function recheckPending(int $limit = 50, int $maxHours = 48, int $minAgeMinutes = 2, string $source = 'manual'): array
     {
         $result = ['checked' => 0, 'settled' => 0, 'error' => null, 'skipped' => false];
 
-        if (!$this->gateway->isConfigured() || Cache::has(self::RECHECK_BLOCKED_KEY)) {
+        if (!$this->gateway->isConfigured()) {
             $result['skipped'] = true;
+            $this->logRun($source, 'skipped: gateway not configured');
+            return $result;
+        }
+        if (Cache::has(self::RECHECK_BLOCKED_KEY)) {
+            $result['skipped'] = true;
+            $this->logRun($source, 'skipped: paused after a lookup error (' . Cache::get(self::RECHECK_BLOCKED_KEY) . ')');
             return $result;
         }
 
@@ -200,10 +209,24 @@ class PaymentSettlement
                 Log::info('Pending payment settled by re-check', [
                     'order_id' => $fresh->order_id, 'status' => $fresh->status,
                 ]);
+                $this->logRun($source, 'settled ' . $fresh->order_id . ' as '
+                    . (PromoterPayment::STATUS_LABELS[(int) $fresh->status] ?? $fresh->status));
             }
         }
 
+        $this->logRun($source, "pending={$pending->count()} checked={$result['checked']} settled={$result['settled']}"
+            . ($result['error'] !== null ? ' error="' . $result['error'] . '" (paused 30 min)' : ''));
+
         return $result;
+    }
+
+    private function logRun(string $source, string $message): void
+    {
+        try {
+            Log::channel('scheduler')->info("payments:recheck [{$source}] {$message}");
+        } catch (Throwable) {
+            // Logging must never break a payment check.
+        }
     }
 
     /**

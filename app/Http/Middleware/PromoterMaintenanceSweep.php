@@ -58,7 +58,7 @@ class PromoterMaintenanceSweep
         // not set up: at most every 5 minutes, a few pending payments.
         try {
             if (Cache::add('payment_recheck_sweep_at', 1, 300)) {
-                app(PaymentSettlement::class)->recheckPending(5);
+                app(PaymentSettlement::class)->recheckPending(5, 48, 2, 'sweep');
             }
         } catch (\Throwable $e) {
             Log::error('Payment re-check sweep failed', ['error' => $e->getMessage()]);

@@ -11,4 +11,5 @@ Artisan::command('inspire', function () {
 // Needs ONE server cron entry: * * * * * cd /path/to/app && php artisan schedule:run >> /dev/null 2>&1
 // Payments whose result never reached us (app closed before returning, no
 // callback): ask Omniware and record the real result, issuing the pin if paid.
-Schedule::command('payments:recheck')->everyFiveMinutes()->withoutOverlapping();
+// Each run logs one line to storage/logs/scheduler-YYYY-MM-DD.log.
+Schedule::command('payments:recheck --source=schedule')->everyFiveMinutes()->withoutOverlapping();

@@ -18,13 +18,14 @@ class RecheckPendingPayments extends Command
 {
     protected $signature = 'payments:recheck
         {--limit=50 : Most payments to check in one run}
-        {--hours=48 : Only payments started within this many hours}';
+        {--hours=48 : Only payments started within this many hours}
+        {--source=manual : Who runs it, for the scheduler log}';
 
     protected $description = 'Re-check pending Omniware plan payments and record their real result';
 
     public function handle(PaymentSettlement $settlement): int
     {
-        $r = $settlement->recheckPending((int) $this->option('limit'), (int) $this->option('hours'));
+        $r = $settlement->recheckPending((int) $this->option('limit'), (int) $this->option('hours'), 2, (string) $this->option('source'));
 
         if ($r['skipped']) {
             $this->info('Skipped: gateway not configured, or paused after a lookup error (30 min).');
