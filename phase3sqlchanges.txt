@@ -2759,3 +2759,66 @@ ALTER TABLE `product_prices`
 
 -- ----- Rollback -----
 -- ALTER TABLE `product_prices` DROP COLUMN `pack_price`;
+
+
+-- =====================================================================
+-- 2027-01-01 — DATA BACKFILL: requests from before online payments
+-- Safe to re-run (skips any request that already has a payment). RUN ONCE
+-- AT GO-LIVE, AFTER every level has its Total Pack Price set in Admin ->
+-- Product Price.
+--   * Pin generated (1) / activated (2), no payment row -> CASH payment
+--     received for the level's pack price, dated pin_generated_at.
+--   * Pending (0), no payment, no choice -> marked as a cash request.
+--   * Rejected (3) / closed (4) -> untouched (no money was taken).
+-- =====================================================================
+
+-- 0) Check first: levels with no pack price (fix these before running).
+-- SELECT level, product_name, pack_price FROM product_prices
+-- WHERE is_deleted = 0 AND is_active = 1 AND (pack_price IS NULL OR pack_price <= 0);
+
+-- 1) Pin generated / activated -> cash payment received.
+INSERT INTO `promoter_payments`
+    (`user_id`, `user_promoter_id`, `level`, `order_id`, `amount`, `currency`, `mode`, `status`,
+     `payment_mode`, `payment_channel`, `settled_via`, `offline_note`, `paid_at`,
+     `is_active`, `is_deleted`, `created_at`, `updated_at`)
+SELECT up.user_id, up.id, up.level,
+       CONCAT('SUWL', LPAD(up.id, 8, '0')),
+       pp.pack_price, 'INR', 'LIVE', 1,
+       'CASH', 'OFFLINE', 'offline', 'Backfill: cash received before online payments',
+       COALESCE(up.pin_generated_at, up.activated_at, up.created_at),
+       1, 0,
+       COALESCE(up.pin_generated_at, up.activated_at, up.created_at), NOW()
+FROM `user_promoters` up
+JOIN `product_prices` pp ON pp.level = up.level AND pp.is_deleted = 0 AND pp.is_active = 1 AND pp.pack_price > 0
+WHERE up.is_deleted = 0
+  AND up.status IN (1, 2)
+  AND NOT EXISTS (SELECT 1 FROM `promoter_payments` x WHERE x.user_promoter_id = up.id);
+
+-- 1b) Lock the amount and mark the mode on those requests.
+UPDATE `user_promoters` up
+JOIN `promoter_payments` p ON p.user_promoter_id = up.id AND p.order_id = CONCAT('SUWL', LPAD(up.id, 8, '0'))
+SET up.payable_amount    = COALESCE(up.payable_amount, p.amount),
+    up.payment_choice    = 'CASH',
+    up.payment_choice_at = COALESCE(up.payment_choice_at, p.paid_at),
+    up.updated_at        = up.updated_at;
+
+-- 2) Pending, no payment, no choice yet -> cash request.
+UPDATE `user_promoters` up
+SET up.payment_choice = 'CASH', up.payment_choice_at = up.created_at, up.updated_at = up.updated_at
+WHERE up.is_deleted = 0 AND up.status = 0 AND up.payment_choice IS NULL
+  AND NOT EXISTS (SELECT 1 FROM `promoter_payments` x WHERE x.user_promoter_id = up.id);
+
+-- Check afterwards:
+-- SELECT COUNT(*), SUM(amount) FROM promoter_payments WHERE order_id LIKE 'SUWL%';
+-- SELECT status, COUNT(*) FROM user_promoters up WHERE is_deleted = 0
+--   AND NOT EXISTS (SELECT 1 FROM promoter_payments x WHERE x.user_promoter_id = up.id) GROUP BY status;
+--   (only 3 = rejected, and 0 = pending cash requests, should remain)
+
+-- ----- Rollback -----
+-- UPDATE user_promoters up JOIN promoter_payments p ON p.user_promoter_id = up.id AND p.order_id LIKE 'SUWL%'
+--   SET up.payable_amount = NULL, up.payment_choice = NULL, up.payment_choice_at = NULL, up.updated_at = up.updated_at;
+-- DELETE FROM promoter_payments WHERE order_id LIKE 'SUWL%' AND offline_note = 'Backfill: cash received before online payments';
+-- (Pending cash requests from step 2 cannot be told apart from real ones afterwards;
+--  to undo them run, right after step 2 only:
+--  UPDATE user_promoters SET payment_choice = NULL, payment_choice_at = NULL, updated_at = updated_at
+--  WHERE status = 0 AND payment_choice = 'CASH' AND payment_choice_at = created_at;)

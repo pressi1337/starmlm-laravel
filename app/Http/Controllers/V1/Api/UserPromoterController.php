@@ -478,8 +478,8 @@ class UserPromoterController extends Controller
             // An already-issued pin that was never activated blocks a new
             // request. It used to not: only a status-0 row was checked, so a
             // user holding an un-activated pin could open a SECOND cycle. The
-            // old row keeps its pin forever (autoRejectStalePins only clears
-            // rows with no pin), so the app then showed that stale pin as
+            // old row keeps its pin forever (requests are only ever closed by
+            // an admin), so the app then showed that stale pin as
             // ready to activate the moment the new term was accepted — looking
             // exactly like a pin had been generated without the admin.
             $awaitingActivation = UserPromoter::where('user_id', $authId)
@@ -907,10 +907,10 @@ class UserPromoterController extends Controller
         // Per-user safety net: the traffic-driven maintenance middleware also
         // applies these ~once a minute, but running them here (scoped to this
         // user) gives the waiting user instant accuracy on their own pin page.
-        // Raise the term if it has been pending > 10 minutes... Idempotent.
+        // Raise the term if it has been pending > 10 minutes. Idempotent.
+        // (Requests are never auto-rejected: a pending request stays open
+        // until it is paid and its pin issued, or an admin rejects it.)
         UserPromoter::autoRaiseDueTerms(0, $userId);
-        // ...and reject the request if no pin was generated within 5 days.
-        UserPromoter::autoRejectStalePins(5, $userId);
 
         $promoters = UserPromoter::with('user')
             ->where('user_id', $userId)

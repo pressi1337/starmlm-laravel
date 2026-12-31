@@ -26,8 +26,9 @@ class PromoterMaintenanceSweep
      * Cron-less, traffic-driven maintenance. After the response is sent, at
      * most once per minute (throttled via the cache), apply the time-based
      * promoter transitions:
-     *   - raise Terms & Conditions for requests pending > 10 minutes,
-     *   - reject requests with no pin generated within 5 days.
+     *   - raise Terms & Conditions for requests pending > 10 minutes.
+     * (Pending requests are never auto-rejected: they stay open until paid
+     * and pinned, or an admin rejects them.)
      *
      * Because it rides on ordinary request traffic, it needs no scheduler cron
      * and no queue worker — as long as the app is being used it behaves like an
@@ -49,7 +50,6 @@ class PromoterMaintenanceSweep
             }
 
             UserPromoter::autoRaiseDueTerms(0);
-            UserPromoter::autoRejectStalePins(5);
         } catch (\Throwable $e) {
             Log::error('Promoter maintenance sweep failed', ['error' => $e->getMessage()]);
         }

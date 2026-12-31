@@ -444,8 +444,8 @@ class PromoterPinService
     /**
      * True while a payment may still land on this request: paid, or an
      * online attempt started in the last $hours that has no result yet.
-     * Requests in this state must not be auto-rejected or rejected by hand —
-     * that would take a promoter's money and give them nothing.
+     * Requests in this state must not be rejected — that would take a
+     * promoter's money and give them nothing.
      */
     public function hasMoneyInFlight(int $userPromoterId, int $hours = 24): bool
     {
