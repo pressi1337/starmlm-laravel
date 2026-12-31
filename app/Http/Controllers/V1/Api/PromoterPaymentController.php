@@ -13,6 +13,7 @@ use App\Services\PaymentSettlement;
 use App\Services\PromoterPinService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Validator;
@@ -99,6 +100,12 @@ class PromoterPaymentController extends Controller
                 'gateway'          => $this->gatewayInfo(),
             ]);
         }
+
+        // The last attempt may have been paid with no result reaching us (the
+        // app closed before returning). Ask the gateway now — at most once a
+        // minute per attempt, with a short timeout — so the screen shows the
+        // truth and a completed pack gets its pin.
+        $this->recheckOpenAttempt((int) $promoter->id);
 
         $price = ProductPrice::forLevel($promoter->level);
         $due = $this->pins->amountDue($promoter);
@@ -735,6 +742,63 @@ class PromoterPaymentController extends Controller
         }
 
         return $this->ok(['payment' => $this->settlement->present($result)], 'Refund status: ' . ($result->refund_status ?: 'not reported yet'));
+    }
+
+    /**
+     * POST promoter-payment/recheck (admin) — ask Omniware about a payment
+     * still pending and record the real result (a success issues the pin).
+     */
+    public function recheck(Request $request)
+    {
+        $validator = Validator::make($request->all(), [
+            'order_id' => 'required|string|max:30',
+        ]);
+        if ($validator->fails()) {
+            return response()->json(['errors' => $validator->errors()], 422);
+        }
+
+        $payment = PromoterPayment::where('order_id', $request->order_id)->where('is_deleted', 0)->first();
+        if (!$payment) {
+            return $this->fail('Payment not found.', 404);
+        }
+        if ($payment->isFinal()) {
+            return $this->ok(['payment' => $this->settlement->present($payment)],
+                'This payment is already ' . (PromoterPayment::STATUS_LABELS[(int) $payment->status] ?? 'final') . '.');
+        }
+        if (!$this->gateway->isConfigured()) {
+            return $this->fail('Online payment is not configured on this server.');
+        }
+
+        [$payment, $rows, $error] = $this->settlement->reconcile($payment, 15);
+        if ($error !== null) {
+            return $this->fail('Could not check with Omniware: ' . $error);
+        }
+
+        $message = $payment->isFinal()
+            ? 'Omniware says: ' . (PromoterPayment::STATUS_LABELS[(int) $payment->status] ?? 'updated') . '.'
+            : ($rows ? 'Omniware still shows this payment as pending.' : 'Omniware has no payment for this order — the promoter did not complete it.');
+
+        return $this->ok(['payment' => $this->settlement->present($payment)], $message);
+    }
+
+    // ---------------------------------------------------------------------
+
+    /** Re-check this request's newest pending attempt (see summary()). */
+    private function recheckOpenAttempt(int $userPromoterId): void
+    {
+        if (!$this->gateway->isConfigured() || Cache::has(PaymentSettlement::RECHECK_BLOCKED_KEY)) {
+            return;
+        }
+        $open = PromoterPayment::where('user_promoter_id', $userPromoterId)
+            ->where('status', PromoterPayment::STATUS_INITIATED)
+            ->where('is_deleted', 0)
+            ->where('created_at', '<=', now()->subSeconds(30))
+            ->where('created_at', '>=', now()->subHours(48))
+            ->orderByDesc('id')
+            ->first();
+        if ($open && Cache::add('payment_recheck:' . $open->order_id, 1, 60)) {
+            $this->settlement->reconcile($open, 6);
+        }
     }
 
     // ---------------------------------------------------------------------

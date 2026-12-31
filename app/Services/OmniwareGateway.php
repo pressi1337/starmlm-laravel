@@ -107,14 +107,14 @@ class OmniwareGateway
      *
      * Note: the gateway only answers this from a whitelisted server IP.
      */
-    public function fetchStatus(string $orderId): array
+    public function fetchStatus(string $orderId, ?int $timeout = null): array
     {
         $this->assertConfigured();
 
         $params = ['api_key' => $this->apiKey, 'order_id' => $orderId];
         $params['hash'] = $this->hash($params);
 
-        $json = $this->post('/v2/paymentstatus', $params);
+        $json = $this->post('/v2/paymentstatus', $params, $timeout);
 
         if (isset($json['error'])) {
             $code = (int) ($json['error']['code'] ?? 0);
@@ -193,11 +193,11 @@ class OmniwareGateway
         return array_values(array_filter((array) ($json['data']['refund_details'] ?? []), 'is_array'));
     }
 
-    private function post(string $path, array $params): array
+    private function post(string $path, array $params, ?int $timeout = null): array
     {
         $response = Http::asForm()
             ->acceptJson()
-            ->timeout($this->timeout)
+            ->timeout($timeout ?? $this->timeout)
             ->post($this->apiUrl . $path, $params);
 
         $json = $response->json();

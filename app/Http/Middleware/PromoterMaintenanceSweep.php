@@ -3,6 +3,7 @@
 namespace App\Http\Middleware;
 
 use App\Models\UserPromoter;
+use App\Services\PaymentSettlement;
 use Closure;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
@@ -51,6 +52,16 @@ class PromoterMaintenanceSweep
             UserPromoter::autoRejectStalePins(5);
         } catch (\Throwable $e) {
             Log::error('Promoter maintenance sweep failed', ['error' => $e->getMessage()]);
+        }
+
+        // Backup for the scheduled payments:recheck when the server cron is
+        // not set up: at most every 5 minutes, a few pending payments.
+        try {
+            if (Cache::add('payment_recheck_sweep_at', 1, 300)) {
+                app(PaymentSettlement::class)->recheckPending(5);
+            }
+        } catch (\Throwable $e) {
+            Log::error('Payment re-check sweep failed', ['error' => $e->getMessage()]);
         }
     }
 }

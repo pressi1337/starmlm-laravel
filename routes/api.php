@@ -128,6 +128,7 @@ Route::middleware('jwt')->prefix('v1')->group(function () {
         Route::post('promoter-payment/refund', [PromoterPaymentController::class, 'refund']);
         // Ask Omniware how a gateway refund is going.
         Route::post('promoter-payment/refund-status', [PromoterPaymentController::class, 'refundStatus']);
+        Route::post('promoter-payment/recheck', [PromoterPaymentController::class, 'recheck']);
         // Payments history — every product pack payment, all promoters.
         Route::get('promoter-payments', [AdminPromoterPaymentController::class, 'index']);
         Route::get('promoter-payments/export/excel', [AdminPromoterPaymentController::class, 'export']);

@@ -6,6 +6,7 @@ use App\Models\ProductPrice;
 use App\Models\PromoterPayment;
 use App\Models\UserPromoter;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Throwable;
@@ -125,10 +126,10 @@ class PaymentSettlement
      *
      * @return array{0: PromoterPayment, 1: array, 2: ?string} payment, raw rows, lookup error
      */
-    public function reconcile(PromoterPayment $payment): array
+    public function reconcile(PromoterPayment $payment, ?int $timeout = null): array
     {
         try {
-            $rows = $this->gateway->fetchStatus($payment->order_id);
+            $rows = $this->gateway->fetchStatus($payment->order_id, $timeout);
         } catch (Throwable $e) {
             // Most commonly: this server's IP isn't whitelisted with Omniware yet.
             Log::info('Omniware status lookup unavailable', ['order_id' => $payment->order_id, 'error' => $e->getMessage()]);
@@ -144,6 +145,65 @@ class PaymentSettlement
         $pick = collect($rows)->first(fn ($r) => (string) ($r['response_code'] ?? '') === '0') ?? end($rows);
 
         return [$this->settle($payment, $pick, 'status_api'), $rows, null];
+    }
+
+    /** Cache flag set while the Status API refuses us (IP not whitelisted…). */
+    public const RECHECK_BLOCKED_KEY = 'omniware_recheck_blocked';
+
+    /**
+     * Safety net for results that never reached us: the payer closed the app
+     * before the gateway sent the browser back, and no callback arrived.
+     * Without this the money is taken but the payment stays "pending" and no
+     * pin is issued.
+     *
+     * Asks the gateway about every attempt still INITIATED that is between
+     * $minAgeMinutes (give the normal return/callback a chance first) and
+     * $maxHours old, oldest first, and records the real result — a success
+     * issues the pin as usual (settle()).
+     *
+     * Stops at the first lookup error and backs off for 30 minutes: the usual
+     * cause is the server IP not being whitelisted yet, and hammering the
+     * gateway would not change that. Safe to run from several places at once
+     * (settle() is idempotent and locked).
+     *
+     * @return array{checked:int, settled:int, error:?string, skipped:bool}
+     */
+    public function recheckPending(int $limit = 50, int $maxHours = 48, int $minAgeMinutes = 2): array
+    {
+        $result = ['checked' => 0, 'settled' => 0, 'error' => null, 'skipped' => false];
+
+        if (!$this->gateway->isConfigured() || Cache::has(self::RECHECK_BLOCKED_KEY)) {
+            $result['skipped'] = true;
+            return $result;
+        }
+
+        $pending = PromoterPayment::where('status', PromoterPayment::STATUS_INITIATED)
+            ->where('is_deleted', 0)
+            ->whereNull('settled_via')
+            ->where('created_at', '<=', now()->subMinutes($minAgeMinutes))
+            ->where('created_at', '>=', now()->subHours($maxHours))
+            ->orderBy('id')
+            ->limit($limit)
+            ->get();
+
+        foreach ($pending as $payment) {
+            [$fresh, , $error] = $this->reconcile($payment, 10);
+            $result['checked']++;
+            if ($error !== null) {
+                $result['error'] = $error;
+                Cache::put(self::RECHECK_BLOCKED_KEY, $error, now()->addMinutes(30));
+                Log::warning('Omniware payment re-check paused for 30 minutes', ['error' => $error]);
+                break;
+            }
+            if ($fresh->isFinal()) {
+                $result['settled']++;
+                Log::info('Pending payment settled by re-check', [
+                    'order_id' => $fresh->order_id, 'status' => $fresh->status,
+                ]);
+            }
+        }
+
+        return $result;
     }
 
     /**
