@@ -126,6 +126,7 @@ class WithdrawImport
             'request_id' => $id ?? $rawId,
             'username' => $withdraw->user->username ?? null,
             'amount' => $withdraw ? (float) $withdraw->amount : null,
+            'wallet_type' => $withdraw ? WithdrawRequest::walletTypeLabel($withdraw->wallet_type) : null,
             'current_status' => $withdraw ? (self::STATUS_LABELS[(int) $withdraw->status] ?? 'Unknown') : null,
             'new_status' => '',
             'reason' => trim($rawReason),
@@ -141,6 +142,7 @@ class WithdrawImport
             'request_id' => $rawId,
             'username' => null,
             'amount' => null,
+            'wallet_type' => null,
             'current_status' => null,
             'new_status' => trim($rawStatus),
             'reason' => trim($rawReason),
@@ -171,6 +173,7 @@ class WithdrawImport
 
         $row['username'] = $withdraw->user->username ?? null;
         $row['amount'] = (float) $withdraw->amount;
+        $row['wallet_type'] = WithdrawRequest::walletTypeLabel($withdraw->wallet_type);
         $currentStatus = (int) $withdraw->status;
         $row['current_status'] = self::STATUS_LABELS[$currentStatus] ?? 'Unknown';
 
