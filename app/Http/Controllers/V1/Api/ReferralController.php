@@ -129,7 +129,8 @@ class ReferralController extends Controller
             $fromDate = $search_param['fromdate'] ?? null;
             $toDate = $search_param['todate'] ?? null;
             if ($fromDate && $toDate) {
-                $query->whereBetween('created_at', [$fromDate, $toDate]);
+                // Whole days: the To date itself is included.
+                $query->whereDate('created_at', '>=', $fromDate)->whereDate('created_at', '<=', $toDate);
             } elseif ($fromDate) {
                 $query->whereDate('created_at', '>=', $fromDate);
             } elseif ($toDate) {
@@ -244,7 +245,8 @@ class ReferralController extends Controller
             $fromDate = $search_param['fromdate'] ?? null;
             $toDate = $search_param['todate'] ?? null;
             if ($fromDate && $toDate) {
-                $query->whereBetween('created_at', [$fromDate, $toDate]);
+                // Whole days: the To date itself is included.
+                $query->whereDate('created_at', '>=', $fromDate)->whereDate('created_at', '<=', $toDate);
             } elseif ($fromDate) {
                 $query->whereDate('created_at', '>=', $fromDate);
             } elseif ($toDate) {
@@ -268,14 +270,25 @@ class ReferralController extends Controller
             // Get total records for pagination
             $total_records = $query->count();
 
-            // Aggregate cards — same scope as the list (date range + search)
-            // but ignore the active-status / promoter-level dropdowns so each
-            // tile stays meaningful. Built fresh to avoid breaking the
+            // Aggregate cards — same scope as the list (date range + search +
+            // promoter level) but ignore the active-status dropdown so the
+            // Active tile stays meaningful. Built fresh to avoid breaking the
             // builder's where/bindings sync.
-            $statsBase = function () use ($fromDate, $toDate, $search_term) {
+            $levelFilter = $search_param['current_promoter_level'] ?? null;
+            $statsBase = function () use ($fromDate, $toDate, $search_term, $levelFilter) {
                 $q = User::query()->where('is_deleted', 0)->where('role', 2);
+                if (is_array($levelFilter)) {
+                    if (!empty($levelFilter)) {
+                        $q->whereIn('current_promoter_level', $levelFilter);
+                    }
+                } elseif ($levelFilter === 'null') {
+                    $q->whereNull('current_promoter_level');   // Trainee
+                } elseif ($levelFilter !== null && $levelFilter !== '') {
+                    $q->where('current_promoter_level', $levelFilter);
+                }
                 if ($fromDate && $toDate) {
-                    $q->whereBetween('created_at', [$fromDate, $toDate]);
+                    // Whole days: the To date itself is included.
+                    $q->whereDate('created_at', '>=', $fromDate)->whereDate('created_at', '<=', $toDate);
                 } elseif ($fromDate) {
                     $q->whereDate('created_at', '>=', $fromDate);
                 } elseif ($toDate) {
@@ -410,7 +423,8 @@ class ReferralController extends Controller
             $fromDate = $search_param['fromdate'] ?? null;
             $toDate = $search_param['todate'] ?? null;
             if ($fromDate && $toDate) {
-                $query->whereBetween('created_at', [$fromDate, $toDate]);
+                // Whole days: the To date itself is included.
+                $query->whereDate('created_at', '>=', $fromDate)->whereDate('created_at', '<=', $toDate);
             } elseif ($fromDate) {
                 $query->whereDate('created_at', '>=', $fromDate);
             } elseif ($toDate) {

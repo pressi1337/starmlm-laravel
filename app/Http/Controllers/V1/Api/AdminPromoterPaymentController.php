@@ -54,14 +54,19 @@ class AdminPromoterPaymentController extends Controller
         $query = $this->buildQuery($params, $search);
         $total = (clone $query)->count();
 
-        // Totals over the filtered set (not just this page).
+        // Totals over the filtered set (not just this page). The cards follow
+        // every filter except Status — they are a per-status breakdown, so
+        // picking "Failed" must not turn Collected into 0.
+        $statsParams = is_array($params) ? $params : [];
+        unset($statsParams['status']);
+        $statsBase = fn () => $this->buildQuery($statsParams, $search);
         $stats = [
-            'collected'   => (float) (clone $query)->where('status', PromoterPayment::STATUS_SUCCESS)->sum('amount'),
-            'refunded'    => (float) (clone $query)->where('status', PromoterPayment::STATUS_REFUNDED)->sum('amount'),
-            'success'     => (clone $query)->where('status', PromoterPayment::STATUS_SUCCESS)->count(),
-            'failed'      => (clone $query)->whereIn('status', [PromoterPayment::STATUS_FAILED, PromoterPayment::STATUS_CANCELLED])->count(),
-            'pending'     => (clone $query)->where('status', PromoterPayment::STATUS_INITIATED)->count(),
-            'refund_count'=> (clone $query)->where('status', PromoterPayment::STATUS_REFUNDED)->count(),
+            'collected'   => (float) $statsBase()->where('status', PromoterPayment::STATUS_SUCCESS)->sum('amount'),
+            'refunded'    => (float) $statsBase()->where('status', PromoterPayment::STATUS_REFUNDED)->sum('amount'),
+            'success'     => $statsBase()->where('status', PromoterPayment::STATUS_SUCCESS)->count(),
+            'failed'      => $statsBase()->whereIn('status', [PromoterPayment::STATUS_FAILED, PromoterPayment::STATUS_CANCELLED])->count(),
+            'pending'     => $statsBase()->where('status', PromoterPayment::STATUS_INITIATED)->count(),
+            'refund_count'=> $statsBase()->where('status', PromoterPayment::STATUS_REFUNDED)->count(),
         ];
 
         $rows = $query->with('user:id,username,first_name,last_name,mobile,customer_id')

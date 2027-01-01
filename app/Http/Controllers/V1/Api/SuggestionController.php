@@ -243,10 +243,28 @@ class SuggestionController extends Controller
                 })
                 ->get();
 
+            // Cards follow the search but not the read/unread filter, so each
+            // tile stays meaningful.
+            $statsBase = function () use ($search_term) {
+                $q = Suggestion::query()->where('is_deleted', 0);
+                if ($search_term !== '') {
+                    $like = '%' . $search_term . '%';
+                    $q->where(function ($qq) use ($like) {
+                        $qq->where('content', 'LIKE', $like)
+                            ->orWhereHas('user', function ($u) use ($like) {
+                                $u->where('username', 'LIKE', $like)
+                                    ->orWhere('first_name', 'LIKE', $like)
+                                    ->orWhere('last_name', 'LIKE', $like)
+                                    ->orWhere('customer_id', 'LIKE', $like);
+                            });
+                    });
+                }
+                return $q;
+            };
             $stats = [
-                'total'      => Suggestion::where('is_deleted', 0)->count(),
-                'unread'     => Suggestion::where('is_deleted', 0)->where('is_read', 0)->count(),
-                'read'       => Suggestion::where('is_deleted', 0)->where('is_read', 1)->count(),
+                'total'      => $statsBase()->count(),
+                'unread'     => $statsBase()->where('is_read', 0)->count(),
+                'read'       => $statsBase()->where('is_read', 1)->count(),
             ];
 
             return response()->json([

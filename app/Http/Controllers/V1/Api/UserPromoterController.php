@@ -200,7 +200,9 @@ class UserPromoterController extends Controller
         $fromDate = $search_param['fromdate'] ?? null;
         $toDate = $search_param['todate'] ?? null;
         if ($fromDate && $toDate) {
-            $query->whereBetween('created_at', [$fromDate, $toDate]);
+            // Whole days: the To date itself is included (a plain whereBetween
+            // stopped at 00:00 of the To date and left that day out).
+            $query->whereDate('created_at', '>=', $fromDate)->whereDate('created_at', '<=', $toDate);
         } elseif ($fromDate) {
             $query->whereDate('created_at', '>=', $fromDate);
         } elseif ($toDate) {
@@ -224,13 +226,23 @@ class UserPromoterController extends Controller
         $total_records = $query->count();
 
         // Aggregate cards — same scope as the list (date range + search +
-        // sub-admin level lock) but ignore the status/level dropdowns so each
-        // status tile stays meaningful. Built fresh to avoid breaking the
-        // builder's where/bindings sync.
-        $statsBase = function () use ($fromDate, $toDate, $search_term) {
+        // level filter) but ignore the status dropdown, so each status tile
+        // stays meaningful. Built fresh to avoid breaking the builder's
+        // where/bindings sync.
+        $levelFilter = $search_param['level'] ?? null;
+        $statsBase = function () use ($fromDate, $toDate, $search_term, $levelFilter) {
             $q = UserPromoter::query()->where('is_deleted', 0);
+            if (is_array($levelFilter)) {
+                if (!empty($levelFilter)) {
+                    $q->whereIn('level', $levelFilter);
+                }
+            } elseif ($levelFilter !== null && $levelFilter !== '') {
+                $q->where('level', $levelFilter);
+            }
             if ($fromDate && $toDate) {
-                $q->whereBetween('created_at', [$fromDate, $toDate]);
+                // Whole days: the To date itself is included (a plain whereBetween
+                // stopped at 00:00 of the To date and left that day out).
+                $q->whereDate('created_at', '>=', $fromDate)->whereDate('created_at', '<=', $toDate);
             } elseif ($fromDate) {
                 $q->whereDate('created_at', '>=', $fromDate);
             } elseif ($toDate) {
@@ -417,7 +429,9 @@ class UserPromoterController extends Controller
             $fromDate = $search_param['fromdate'] ?? null;
             $toDate = $search_param['todate'] ?? null;
             if ($fromDate && $toDate) {
-                $query->whereBetween('created_at', [$fromDate, $toDate]);
+                // Whole days: the To date itself is included (a plain whereBetween
+                // stopped at 00:00 of the To date and left that day out).
+                $query->whereDate('created_at', '>=', $fromDate)->whereDate('created_at', '<=', $toDate);
             } elseif ($fromDate) {
                 $query->whereDate('created_at', '>=', $fromDate);
             } elseif ($toDate) {
