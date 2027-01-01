@@ -22,6 +22,26 @@ class WithdrawRequest extends Model
         self::WALLET_TYPE_GROW    => 'Grow Wallet',
     ];
 
+    /**
+     * Withdrawal rules per wallet (user columns for balance, minimum, how often).
+     * period "month" = once per calendar month on any date; a number = days
+     * after the last request. Rejected requests never count.
+     */
+    const WITHDRAW_RULES = [
+        self::WALLET_TYPE_MAIN => [
+            'label' => 'Promotion Wallet', 'min' => 100, 'period' => 'month',
+            'earning' => 'quiz_total_earning', 'withdrawn' => 'quiz_total_withdraw',
+        ],
+        self::WALLET_TYPE_SCRATCH => [
+            'label' => 'Scratch Wallet', 'min' => 100, 'period' => 14,
+            'earning' => 'scratch_total_earning', 'withdrawn' => 'scratch_total_withdraw',
+        ],
+        self::WALLET_TYPE_GROW => [
+            'label' => 'Grow Wallet', 'min' => 100000, 'period' => 'month',
+            'earning' => 'saving_total_earning', 'withdrawn' => 'saving_total_withdraw',
+        ],
+    ];
+
     public static function walletTypeLabel($type): string
     {
         return self::WALLET_TYPE_LABELS[(int) $type] ?? 'Unknown';

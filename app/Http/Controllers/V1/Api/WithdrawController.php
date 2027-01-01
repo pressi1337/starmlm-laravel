@@ -247,24 +247,32 @@ class WithdrawController extends Controller
      */
     public function store(Request $request)
     {
-        // validate request
+        // Amount: a positive number with at most 2 decimals. Wallet: only the
+        // three wallets that exist — anything else used to skip every check.
         $validator = Validator::make($request->all(), [
-            "amount" => "required",
-            "wallet_type" => "required",
-        ], $this->messages);
-        $auth_user_id = Auth::user()->id;
-        $user = User::find($auth_user_id);
-
+            "amount" => ["required", "numeric", "gt:0", "regex:/^\d+(\.\d{1,2})?$/"],
+            "wallet_type" => ["required", "in:" . implode(',', array_keys(WithdrawRequest::WITHDRAW_RULES))],
+        ], $this->messages + [
+            "amount.numeric" => "Enter a valid amount",
+            "amount.gt" => "Enter a valid amount",
+            "amount.regex" => "Enter a valid amount (up to 2 decimals)",
+            "wallet_type.in" => "Select a valid wallet",
+        ]);
         if ($validator->fails()) {
             return response()->json(['errors' => $validator->errors()], 422);
         }
+
+        $walletType = (int) $request->wallet_type;
+        $rule = WithdrawRequest::WITHDRAW_RULES[$walletType];
+        $amount = round((float) $request->amount, 2);
+        $userId = Auth::user()->id;
 
         // Bank details are mandatory before any withdrawal. The frontend blocks
         // this, but enforce it server-side too — a record can be missing OR
         // exist-but-empty (admin "clear bank details" nulls every field), so we
         // check the required fields are actually populated, not just that a row
         // exists. This is the gap that let a request through without a bank.
-        $bankDetail = UserBankDetail::where('user_id', $user->id)->first();
+        $bankDetail = UserBankDetail::where('user_id', $userId)->first();
         $hasBankDetails = $bankDetail
             && filled($bankDetail->acc_no)
             && filled($bankDetail->acc_name)
@@ -278,117 +286,97 @@ class WithdrawController extends Controller
             ], 400);
         }
 
-        if ($request->wallet_type == WithdrawRequest::WALLET_TYPE_MAIN) {
-            //    each wallet base different validation applicable
-            // WALLET_TYPE_MAIN  -->min 100 amount ,30 days once only 
-            if ($request->amount < 100) {
-                return response()->json(['success' => false, 'message' => 'Minimum amount is 100'], 400);
-            }
-            $quiz_total_earning = $user->quiz_total_earning;
-            $quiz_total_withdraw = $user->quiz_total_withdraw;
-            $available = $quiz_total_earning - $quiz_total_withdraw;
-            if ($available < $request->amount) {
-                return response()->json(['success' => false, 'message' => 'Insufficient balance'], 400);
-            }
-            $last_withdraw_request = WithdrawRequest::where('user_id', $user->id)
-                ->where('wallet_type', WithdrawRequest::WALLET_TYPE_MAIN)
-                ->where('status', '!=', WithdrawRequest::STATUS_REJECTED)
-                ->where('request_at', '>=', now()->subDays(30))->first();
-            if ($last_withdraw_request) {
-                $message = "You have already requested for withdraw";
-                if ($last_withdraw_request->status == WithdrawRequest::STATUS_PENDING) {
-                    $message = "You have already requested for withdraw";
-                } elseif ($last_withdraw_request->status == WithdrawRequest::STATUS_PROCESSING) {
-                    $message = "You have already requested for  processing";
-                } elseif ($last_withdraw_request->status == WithdrawRequest::STATUS_COMPLETED) {
-                    $message = "You have already withdrawn within 30 days try after date 30days from last withdraw Date";
-                }
-                return response()->json(['success' => false, 'message' => $message], 400);
-            }
+        if ($amount < $rule['min']) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Minimum amount for ' . $rule['label'] . ' is ₹' . $this->inr($rule['min']),
+            ], 400);
         }
-        if ($request->wallet_type == WithdrawRequest::WALLET_TYPE_SCRATCH) {
-            // WALLET_TYPE_SCRATCH-->min 100 amount,weekly once
-
-            if ($request->amount < 100) {
-                return response()->json(['success' => false, 'message' => 'Minimum amount is 100'], 400);
-            }
-            $quiz_total_earning = $user->scratch_total_earning;
-            $quiz_total_withdraw = $user->scratch_total_withdraw;
-            $available = $quiz_total_earning - $quiz_total_withdraw;
-            if ($available < $request->amount) {
-                return response()->json(['success' => false, 'message' => 'Insufficient balance'], 400);
-            }
-            $last_withdraw_request = WithdrawRequest::where('user_id', $user->id)
-                ->where('wallet_type', WithdrawRequest::WALLET_TYPE_SCRATCH)
-                ->where('status', '!=', WithdrawRequest::STATUS_REJECTED)
-                ->where('request_at', '>=', now()->subDays(7))->first();
-            if ($last_withdraw_request) {
-                $message = "You have already requested for withdraw";
-                if ($last_withdraw_request->status == WithdrawRequest::STATUS_PENDING) {
-                    $message = "You have already requested for withdraw";
-                } elseif ($last_withdraw_request->status == WithdrawRequest::STATUS_PROCESSING) {
-                    $message = "You have already requested for  processing";
-                } elseif ($last_withdraw_request->status == WithdrawRequest::STATUS_COMPLETED) {
-                    $message = "You have already withdrawn within 7 days try after date 7days from last withdraw Date";
-                }
-                return response()->json(['success' => false, 'message' => $message], 400);
-            }
-        }
-        if ($request->wallet_type == WithdrawRequest::WALLET_TYPE_GROW) {
-            // WALLET_TYPE_GROW-->min 100000 amount,30 days once only
-
-            if ($request->amount < 100000) {
-                return response()->json(['success' => false, 'message' => 'Minimum amount is 100000'], 400);
-            }
-            $quiz_total_earning = $user->saving_total_earning;
-            $quiz_total_withdraw = $user->saving_total_withdraw;
-            $available = $quiz_total_earning - $quiz_total_withdraw;
-            if ($available < $request->amount) {
-                return response()->json(['success' => false, 'message' => 'Insufficient balance'], 400);
-            }
-            $last_withdraw_request = WithdrawRequest::where('user_id', $user->id)
-                ->where('wallet_type', WithdrawRequest::WALLET_TYPE_GROW)
-                ->where('status', '!=', WithdrawRequest::STATUS_REJECTED)
-                ->where('request_at', '>=', now()->subDays(30))->first();
-            if ($last_withdraw_request) {
-                $message = "You have already requested for withdraw";
-                if ($last_withdraw_request->status == WithdrawRequest::STATUS_PENDING) {
-                    $message = "You have already requested for withdraw";
-                } elseif ($last_withdraw_request->status == WithdrawRequest::STATUS_PROCESSING) {
-                    $message = "You have already requested for  processing";
-                } elseif ($last_withdraw_request->status == WithdrawRequest::STATUS_COMPLETED) {
-                    $message = "You have already withdrawn within 30 days try after date 30days from last withdraw Date";
-                }
-                return response()->json(['success' => false, 'message' => $message], 400);
-            }
-        }
-
-
 
         try {
-            $withdraw = new WithdrawRequest();
-            $withdraw->user_id = $user->id;
-            $withdraw->amount = $request->amount;
-            $withdraw->request_at = now();
-            $withdraw->status = WithdrawRequest::STATUS_PENDING;
-            $withdraw->wallet_type = $request->wallet_type;
-            $withdraw->created_by = $user->id;
-            $withdraw->updated_by = $user->id;
-            $withdraw->save();
-            if($request->wallet_type == WithdrawRequest::WALLET_TYPE_MAIN){
-                $user->quiz_total_withdraw += $request->amount;
-            }elseif($request->wallet_type == WithdrawRequest::WALLET_TYPE_SCRATCH){
-                $user->scratch_total_withdraw += $request->amount;
-            }elseif($request->wallet_type == WithdrawRequest::WALLET_TYPE_GROW){
-                $user->saving_total_withdraw += $request->amount;
-            }
-            $user->save();
-            
-            return response()->json(['success' => true, 'message' => 'Withdraw request created successfully'], 200);
+            // The promoter's row is locked while we check and write, so two
+            // requests at the same moment (double tap, two phones) run one
+            // after the other: the second sees the first and is refused.
+            return DB::transaction(function () use ($userId, $walletType, $rule, $amount) {
+                $user = User::where('id', $userId)->lockForUpdate()->first();
+
+                $available = round((float) $user->{$rule['earning']} - (float) $user->{$rule['withdrawn']}, 2);
+                if ($available < $amount) {
+                    return response()->json(['success' => false, 'message' => 'Insufficient balance'], 400);
+                }
+
+                $blocked = $this->withdrawLimitReached($userId, $walletType, $rule);
+                if ($blocked) {
+                    return response()->json(['success' => false, 'message' => $blocked], 400);
+                }
+
+                $withdraw = new WithdrawRequest();
+                $withdraw->user_id = $user->id;
+                $withdraw->amount = $amount;
+                $withdraw->request_at = now();
+                $withdraw->status = WithdrawRequest::STATUS_PENDING;
+                $withdraw->wallet_type = $walletType;
+                $withdraw->created_by = $user->id;
+                $withdraw->updated_by = $user->id;
+                $withdraw->save();
+
+                $user->{$rule['withdrawn']} = round((float) $user->{$rule['withdrawn']} + $amount, 2);
+                $user->save();
+
+                return response()->json(['success' => true, 'message' => 'Withdraw request created successfully'], 200);
+            });
         } catch (\Throwable $th) {
             Log::error('Withdraw request failed', ['error' => $th->getMessage()]);
             return response()->json(['success' => false, 'message' => 'Something went wrong'], 500);
         }
+    }
+
+    /**
+     * How often each wallet may be withdrawn. Rejected requests never count.
+     *  - "month": one request per calendar month, on any date of it.
+     *  - a number: the next request is allowed that many days after the last.
+     * Returns the message to show when the limit is reached, or null.
+     */
+    /** 100000 -> "1,00,000" (Indian grouping). */
+    private function inr($n): string
+    {
+        $n = (string) (int) $n;
+        if (strlen($n) <= 3) {
+            return $n;
+        }
+        $last3 = substr($n, -3);
+        $rest = substr($n, 0, -3);
+        return preg_replace('/\B(?=(\d{2})+(?!\d))/', ',', $rest) . ',' . $last3;
+    }
+
+    private function withdrawLimitReached(int $userId, int $walletType, array $rule): ?string
+    {
+        $last = WithdrawRequest::where('user_id', $userId)
+            ->where('wallet_type', $walletType)
+            ->where('is_deleted', 0)
+            ->where('status', '!=', WithdrawRequest::STATUS_REJECTED)
+            ->orderByDesc('request_at')
+            ->first();
+        if (!$last || !$last->request_at) {
+            return null;
+        }
+        $lastAt = Carbon::parse($last->request_at);
+
+        if ($rule['period'] === 'month') {
+            if ($lastAt->format('Y-m') !== now()->format('Y-m')) {
+                return null;
+            }
+            $nextFrom = now()->startOfMonth()->addMonth();
+            return 'You have already requested a withdrawal from your ' . $rule['label']
+                . ' this month. You can request again from ' . $nextFrom->format('d M Y') . '.';
+        }
+
+        $nextFrom = $lastAt->copy()->addDays((int) $rule['period']);
+        if (now()->greaterThanOrEqualTo($nextFrom)) {
+            return null;
+        }
+        return 'You can withdraw from your ' . $rule['label'] . ' once every ' . $rule['period']
+            . ' days. You can request again from ' . $nextFrom->format('d M Y, h:i A') . '.';
     }
 
     /**
@@ -655,19 +643,12 @@ class WithdrawController extends Controller
             return;
         }
 
-        $user = User::find($withdraw_request->user_id);
-        if (!$user) {
-            return;
+        // Single SQL update (col = col - amount), so it can never overwrite a
+        // withdrawal the promoter makes at the same moment.
+        $column = WithdrawRequest::WITHDRAW_RULES[(int) $withdraw_request->wallet_type]['withdrawn'] ?? null;
+        if ($column) {
+            User::where('id', $withdraw_request->user_id)->decrement($column, (float) $withdraw_request->amount);
         }
-
-        if ($withdraw_request->wallet_type == WithdrawRequest::WALLET_TYPE_MAIN) {
-            $user->quiz_total_withdraw -= $withdraw_request->amount;
-        } elseif ($withdraw_request->wallet_type == WithdrawRequest::WALLET_TYPE_SCRATCH) {
-            $user->scratch_total_withdraw -= $withdraw_request->amount;
-        } elseif ($withdraw_request->wallet_type == WithdrawRequest::WALLET_TYPE_GROW) {
-            $user->saving_total_withdraw -= $withdraw_request->amount;
-        }
-        $user->save();
     }
 
     /**
