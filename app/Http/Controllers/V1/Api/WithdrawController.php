@@ -162,8 +162,13 @@ class WithdrawController extends Controller
             // status tile stays meaningful even when a status is selected.
             // Built fresh (not cloned-and-stripped) to avoid breaking the
             // builder's internal where/bindings sync.
-            $statsBase = function () use ($fromDate, $toDate, $search_term) {
+            // Cards follow the wallet type filter as well; only status is ignored.
+            $walletFilter = $search_param['wallet_type'] ?? null;
+            $statsBase = function () use ($fromDate, $toDate, $search_term, $walletFilter) {
                 $q = WithdrawRequest::query()->where('is_deleted', 0);
+                if ($walletFilter !== null && $walletFilter !== '') {
+                    is_array($walletFilter) ? $q->whereIn('wallet_type', $walletFilter) : $q->where('wallet_type', $walletFilter);
+                }
                 if ($fromDate && $toDate) {
                     $q->whereDate('request_at', '>=', $fromDate)
                         ->whereDate('request_at', '<=', $toDate);

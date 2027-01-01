@@ -56,6 +56,7 @@ class WithdrawRequestExport extends DefaultValueBinder implements FromCollection
             'IFSC Code',
             'Branch Name',
             'Request Date',
+            'Withdrawal Type',
             'Status',
             'Amount',
             'Processing Fee (' . rtrim(rtrim(number_format(self::PROCESSING_FEE_PERCENT, 2), '0'), '.') . '%)',
@@ -105,6 +106,7 @@ class WithdrawRequestExport extends DefaultValueBinder implements FromCollection
             $withdrawRequest->bankDetail->ifsc_code ?? 'N/A',
             $withdrawRequest->bankDetail->branch_name ?? 'N/A',
             $withdrawRequest->request_at ? date('d-m-Y h:i A', strtotime($withdrawRequest->request_at)) : '-',
+            \App\Models\WithdrawRequest::walletTypeLabel($withdrawRequest->wallet_type),
             $statuses[$withdrawRequest->status] ?? 'Unknown',
             // Written as real numbers, not number_format strings: a formatted
             // string like "1,234.56" lands in Excel as TEXT, so accounts
@@ -201,8 +203,11 @@ class WithdrawRequestExport extends DefaultValueBinder implements FromCollection
 
     public function styles(Worksheet $sheet)
     {
-        return [
-            // Style the first row as bold text
+        // Column letters come from the headings, so adding a column never
+        // moves a format onto the wrong data.
+        $text = ['numberFormat' => ['formatCode' => '@']];
+        $money = ['numberFormat' => ['formatCode' => '0.00']];
+        $styles = [
             1 => [
                 'font' => ['bold' => true],
                 'fill' => [
@@ -210,17 +215,19 @@ class WithdrawRequestExport extends DefaultValueBinder implements FromCollection
                     'startColor' => ['rgb' => 'D9EAD3']
                 ]
             ],
-            // Force-text on identifier columns — Excel otherwise interprets
-            // long all-digit strings as floats and zeroes their last digits.
-            // D = Mobile, H = Account Number, I = IFSC Code.
-            'D' => ['numberFormat' => ['formatCode' => '@']],
-            'H' => ['numberFormat' => ['formatCode' => '@']],
-            'I' => ['numberFormat' => ['formatCode' => '@']],
-            // Money columns keep 2-decimal numeric format.
-            // M = Amount, N = Processing Fee, O = Withdrawable Amount.
-            'M' => ['numberFormat' => ['formatCode' => '0.00']],
-            'N' => ['numberFormat' => ['formatCode' => '0.00']],
-            'O' => ['numberFormat' => ['formatCode' => '0.00']],
         ];
+        foreach (['Mobile', 'Account Number', 'IFSC Code'] as $h) {
+            $styles[$this->columnLetter($h)] = $text;
+        }
+        foreach (['Amount', 'Withdrawable Amount'] as $h) {
+            $styles[$this->columnLetter($h)] = $money;
+        }
+        foreach ($this->headings() as $h) {
+            if (str_starts_with($h, 'Processing Fee')) {
+                $styles[$this->columnLetter($h)] = $money;
+            }
+        }
+
+        return $styles;
     }
 }
