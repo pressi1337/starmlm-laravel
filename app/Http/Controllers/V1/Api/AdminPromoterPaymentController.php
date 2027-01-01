@@ -32,9 +32,10 @@ class AdminPromoterPaymentController extends Controller
      *   status  0..4 (PromoterPayment::STATUS_*)
      *   method  online | offline
      *   level   0..4
+     *   user_promoter_id  one pack request (the Pin Requests eye popup)
      *   fromdate / todate  (created_at)
      */
-    protected array $filterable = ['status', 'method', 'level'];
+    protected array $filterable = ['status', 'method', 'level', 'user_promoter_id'];
 
     public function __construct(private PaymentSettlement $settlement)
     {
