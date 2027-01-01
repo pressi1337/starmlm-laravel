@@ -852,7 +852,8 @@ class BoxRequestController extends Controller
         $fromDate = $search_param['fromdate'] ?? null;
         $toDate = $search_param['todate'] ?? null;
         if ($fromDate && $toDate) {
-            $query->whereBetween('created_at', [$fromDate, $toDate]);
+            // Whole days: the To date itself is included.
+            $query->whereDate('created_at', '>=', $fromDate)->whereDate('created_at', '<=', $toDate);
         } elseif ($fromDate) {
             $query->whereDate('created_at', '>=', $fromDate);
         } elseif ($toDate) {
